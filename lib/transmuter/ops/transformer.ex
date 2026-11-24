@@ -782,8 +782,13 @@ defmodule Transmuter.Ops.Transformer do
       )
 
     args = [q, k, v | Keyword.values(masks)]
-    out = Nx.template(put_elem(Nx.shape(q), 3, Nx.axis_size(v, 3)), Nx.type(q))
-    Nx.block(attention, args, out, attention_fun(length(args)))
+
+    out =
+      {Nx.template(put_elem(Nx.shape(q), 3, Nx.axis_size(v, 3)), Nx.type(q)),
+       Nx.template({0}, :u8)}
+
+    {out, _workspace} = Nx.block(attention, args, out, attention_fun(length(args)))
+    out
   end
 
   defp attention_fun(3), do: &attention(&1, [&2, &3, &4])
@@ -797,7 +802,8 @@ defmodule Transmuter.Ops.Transformer do
   # (see Transmuter.Ops.mlx_attention/4): the causal kernel when the causal mask is the only
   # mask, or else the kernel with one additive mask in the type of q. Otherwise the Nx core
   # runs in chunks of query rows, because the fallback of MLX builds the scores of all rows
-  # at once.
+  # at once. The second output is the empty workspace of the block (see
+  # Transmuter.Ops.Attention).
   defp attention(attention, [q, k, v | masks]) do
     opts =
       attention
@@ -808,21 +814,26 @@ defmodule Transmuter.Ops.Transformer do
 
     type = Nx.type(q)
 
-    case emlx?(q) and opts.softcap == 0 and
-           mlx_attention(Nx.shape(q), Nx.shape(k), Nx.axis_size(v, 3), mask_kind(opts)) do
-      :fused ->
-        fused_attention(q, Nx.as_type(k, type), Nx.as_type(v, type), opts)
+    out =
+      case emlx?(q) and opts.softcap == 0 and
+             mlx_attention(Nx.shape(q), Nx.shape(k), Nx.axis_size(v, 3), mask_kind(opts)) do
+        :fused ->
+          fused_attention(q, Nx.as_type(k, type), Nx.as_type(v, type), opts)
 
-      {:pad, size} ->
-        pad =
-          &Nx.pad(&1, 0, [{0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, size - Nx.axis_size(&1, 3), 0}])
+        {:pad, size} ->
+          pad =
+            &Nx.pad(&1, 0, [{0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, size - Nx.axis_size(&1, 3), 0}])
 
-        out = fused_attention(pad.(q), pad.(Nx.as_type(k, type)), pad.(Nx.as_type(v, type)), opts)
-        Nx.slice_along_axis(out, 0, Nx.axis_size(v, 3), axis: 3)
+          out =
+            fused_attention(pad.(q), pad.(Nx.as_type(k, type)), pad.(Nx.as_type(v, type)), opts)
 
-      _plain ->
-        plain_attention(q, k, v, opts)
-    end
+          Nx.slice_along_axis(out, 0, Nx.axis_size(v, 3), axis: 3)
+
+        _plain ->
+          plain_attention(q, k, v, opts)
+      end
+
+    {out, Nx.broadcast(Nx.tensor(0, type: :u8), {0})}
   end
 
   # An f16 cache stays f16: the dots run in f16, and the scores, the masks and the softmax in
