@@ -9,7 +9,7 @@ A model node runs the models. It has EMLX or EXLA in its dependencies and a devi
 ```elixir
 # mix.exs
 {:transmuter, "~> 2.0"},
-{:emlx, "~> 0.5"},
+{:emlx, "~> 0.6"},
 {:tokenizers, "~> 0.5"}
 
 # config/config.exs
@@ -82,7 +82,7 @@ A longer list raises an `ArgumentError`. Call the serving once for each input, o
 
 The serving of `Transmuter.Audio.speech_to_text/2` gives its result only to a caller on the node of the serving. Its passes over a window can run until the end of the window, so its outputs have no fixed shape. For speech-to-text from other nodes, start `Transmuter.ContinuousBatching` with `task: Transmuter.Audio.SpeechToText` on the model node, without `:timestamps`, and call its `run/3`.
 
-An input error raises an `ArgumentError` in a local caller. A caller on another node gets an exit until [elixir-nx/nx#1903](https://github.com/elixir-nx/nx/pull/1903).
+An input error raises an `ArgumentError` in the caller, also on another node.
 
 ## ContinuousBatching
 

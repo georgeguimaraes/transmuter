@@ -48,9 +48,9 @@ defmodule Transmuter.DistributedTest do
 
   # The servings of each/2, of generation without a stream and of zero-shot entity recognition
   # give Nx.Serving the outputs of their batches, so a remote call returns the map of a local
-  # call on Nx 1.0. The 3 prompts with a batch size of 2 give two batches, whose outputs
-  # Nx.Serving joins. A list that does not fit in one batch of depth estimation raises an
-  # ArgumentError in a local caller, and a remote caller gets it as an exit.
+  # call. The 3 prompts with a batch size of 2 give two batches, whose outputs Nx.Serving
+  # joins. A list that does not fit in one batch of depth estimation raises an ArgumentError
+  # in a local caller and in a remote caller.
   test "servings that run each input alone or generate give a remote caller the result of a local call",
        %{peer: peer} do
     image = Nx.iota({48, 64, 3}, type: :u8, backend: Nx.BinaryBackend)
@@ -94,8 +94,8 @@ defmodule Transmuter.DistributedTest do
       Nx.Serving.batched_run(__MODULE__.Depth, [image, image])
     end
 
-    assert {:exception, {{%ArgumentError{message: message}, _stacktrace}, _call}} =
-             catch_exit(
+    assert {:exception, %ArgumentError{message: message}, _stacktrace} =
+             catch_error(
                :erpc.call(peer, Nx.Serving, :batched_run, [__MODULE__.Depth, [image, image]])
              )
 
