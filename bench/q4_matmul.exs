@@ -1,7 +1,6 @@
 # Times the 210 MatMulNBits weights of SmolLM2-135M q4 (4 bits, blocks of 32) on EMLX, eagerly:
 # packed weights with mx::quantized_matmul, and the dequantized f32 weights with a BLAS matmul.
-# Eager ops run on the device that is given. On macOS, EMLX 0.5 runs compiled graphs on the GPU
-# also with device: :cpu, so this script does not compile.
+# Eager ops run on the device that is given.
 # Usage: mix run bench/q4_matmul.exs [device] [rows]
 
 [device, rows] =

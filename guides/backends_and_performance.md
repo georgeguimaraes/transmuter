@@ -17,7 +17,7 @@ Pass `compiler:` to `Transmuter.compile/3` to compile with that backend.
 EMLX runs on Apple silicon (M-series). It uses the Metal GPU, or the CPU with `device: :cpu`. Add it to your dependencies:
 
 ```elixir
-{:emlx, "~> 0.5"}
+{:emlx, "~> 0.6"}
 ```
 
 Use EMLX for:
@@ -65,14 +65,12 @@ On a Linux runner with 4 vCPUs and OpenBLAS (packed weights against float weight
 
 `bench/q4_matmul.exs` times the 210 `MatMulNBits` weights of SmolLM2 135M alone, eagerly. On an Apple M2 Pro CPU with Accelerate, packed weights take 33.3 ms for 1 row, 998 ms for 64 rows and 16647 ms for 1024 rows. Float weights take 26.3 ms, 46.1 ms and 382 ms. The quantized matmul uses one core on macOS too, so the rule does not depend on the operating system. With f16 weights (the scales of a q4f16 export), packed weights take 42.7 ms for 1 row and 1532 ms for 64 rows, and float weights take 56.4 ms and 85.0 ms.
 
-On macOS, EMLX 0.5 runs compiled graphs on the GPU also with `device: :cpu`. The outputs say `:cpu`, but the GPU does the work. Eager operations run on the CPU. Thus the numbers of compiled servings with `device: :cpu` on a Mac are GPU numbers.
-
 ### EXLA
 
 EXLA uses XLA and runs on NVIDIA GPUs (CUDA) or on the CPU. Add it to your dependencies:
 
 ```elixir
-{:exla, "~> 1.0"}
+{:exla, "~> 1.1"}
 ```
 
 Use EXLA for:

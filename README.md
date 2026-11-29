@@ -114,7 +114,7 @@ Transmuter runs the graph that is in the file, and nothing more. The graph of al
 def deps do
   [
     {:transmuter, "~> 2.0"},
-    {:emlx, "~> 0.5"},
+    {:emlx, "~> 0.6"},
     {:tokenizers, "~> 0.5"}
   ]
 end
@@ -520,7 +520,7 @@ If a case does not match, run `bench/coverage/trace_ort.py` and `bench/coverage/
 
 `TRANSMUTER_TEST_BACKEND=exla TRANSMUTER_TEST_DEVICE=gpu mix test` runs the tests with EXLA on CUDA. Set the environment variables of the EXLA section of `guides/backends_and_performance.md` (`NVIDIA_TF32_OVERRIDE` and `XLA_FLAGS`) before the BEAM starts. The test helper gives the CUDA client `preallocate: false`: with the default arena of 90 percent of the GPU memory, the autotuner of XLA fills most of the arena with scratch when the VITS test compiles its decoder, and the other async audio tests can run out of memory. `audio_test.exs` takes about 10 percent longer without the arena.
 
-On a Mac, `TRANSMUTER_TEST_DEVICE=cpu mix test` uses the EMLX CPU device. But EMLX 0.5 runs compiled functions on the GPU when Metal is available, also with `device: :cpu`. Thus only the Linux CI tests the CPU fully.
+On a Mac, `TRANSMUTER_TEST_DEVICE=cpu mix test` uses the EMLX CPU device.
 
 ## License
 
