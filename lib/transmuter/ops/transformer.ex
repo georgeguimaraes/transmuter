@@ -840,22 +840,15 @@ defmodule Transmuter.Ops.Transformer do
     |> hd()
   end
 
-  # The lengths as a mask of hidden keys: every query of a row sees the keys before its key
-  # length, key length - query length + (query length - 1). The mask reads both lengths, so the
-  # default function reads every input of the block. EMLX 0.5 gives the inputs to the
-  # parameters that the default function reads, in order, so an input that it does not read
-  # shifts the inputs after it.
+  # The key lengths as a mask of hidden keys: every query of a row sees the keys before its
+  # key length. The query lengths are for kernels that take them, and are all S.
   defp live_keys(opts, t) do
-    {query_lengths, opts} = Map.pop(opts, :query_lengths)
-    {key_lengths, opts} = Map.pop(opts, :key_lengths)
+    key_lengths = opts.key_lengths
+    opts = Map.drop(opts, [:query_lengths, :key_lengths])
 
     if key_lengths do
-      [query_lengths, key_lengths] =
-        Enum.map([query_lengths, key_lengths], &Nx.reshape(&1, {:auto, 1, 1, 1}))
-
-      offset = Nx.subtract(key_lengths, query_lengths)
-      past = causal_hidden(1, t, Nx.add(offset, Nx.subtract(query_lengths, 1)))
-      %{opts | hidden: any_hidden([opts.hidden, past])}
+      last = key_lengths |> Nx.reshape({:auto, 1, 1, 1}) |> Nx.subtract(1)
+      %{opts | hidden: any_hidden([opts.hidden, causal_hidden(1, t, last)])}
     else
       opts
     end
