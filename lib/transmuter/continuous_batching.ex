@@ -52,7 +52,7 @@ defmodule Transmuter.ContinuousBatching do
 
   All rows of a group have the capacity of its buffers, so one long request grows the KV cache of all `:slots` rows. Without `:capacity`, the server takes the largest capacity whose peak of device memory stays at most 95% of `:device_memory`, with the bytes that the backend has in use after the load, such as the parameters. The peak is the larger of the buffers at the capacity with the temporary buffers of its widest step, and the buffers at the capacity with the buffers at the capacity before it. A growth moves the buffers one at a time and frees each old buffer after its copy, but the allocator of the device does not give the room of a smaller old buffer to a larger new one. The temporary buffers are two outputs of the widest matmul for each token of the step, one chunk of the attention scores, and with a bf16 cache the f32 copy of the cache that the attention reads. The bytes of each row and position come from the shapes and types of the cache inputs of the decoder, so a model in f16 takes half of the bytes of the same model in f32. The server logs the capacity that it takes.
 
-  EXLA gives the limit of its allocator when `EXLA.Client.get_memory_statistics/1` has a `:limit` key, and EXLA 1.0 has none. EMLX gives no limit. Without a limit, the capacity is 4096. With `compile_steps: true`, a capacity that does not fit fails at the start with an `ArgumentError` that gives the estimate and the budget. Without it, a step fails when the group grows to it.
+  On CUDA, EXLA gives the limit of its allocator in the `:limit` key of `EXLA.Client.get_memory_statistics/1`. The EXLA host client and EMLX give no limit. Without a limit, the capacity is 4096. With `compile_steps: true`, a capacity that does not fit fails at the start with an `ArgumentError` that gives the estimate and the budget. Without it, a step fails when the group grows to it.
 
   For example, Qwen3-0.6B q4 has f32 caches of 229,376 bytes for each row and position. With 8 slots on an RTX 3060 (12 GB, an allocator limit of about 10.6 GiB) and about 2.2 GiB of parameters, `device_memory: trunc(10.6 * 2 ** 30)` gives a capacity of 2048 rows: a growth to 2560 rows holds about 10.1 GiB.
 
@@ -786,13 +786,13 @@ defmodule Transmuter.ContinuousBatching do
   end
 
   # The bytes in use on the device of `backend` and the limit of its allocator, when the backend
-  # reports one: EXLA in a :limit key of its memory statistics, for each device. EMLX reports no
-  # limit.
+  # reports one: EXLA in the :limit key of its memory statistics, for each device that has a
+  # limit, such as a CUDA device. EMLX reports no limit.
   defp device_memory({EXLA.Backend, opts}) do
     client = EXLA.Client.fetch!(opts[:client] || EXLA.Client.default_name())
     device = opts[:device_id] || client.default_device_id
     stats = EXLA.Client.get_memory_statistics(client)
-    {Map.get(stats.per_device, device, stats.allocated), stats[:limit][device]}
+    {Map.get(stats.per_device, device, stats.allocated), stats.limit[device]}
   end
 
   defp device_memory({EMLX.Backend, _opts}), do: {EMLX.memory_info().active_memory, nil}
