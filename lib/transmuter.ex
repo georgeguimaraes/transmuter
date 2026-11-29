@@ -18,7 +18,7 @@ defmodule Transmuter do
 
   @compile {:no_warn_undefined, Transmuter.EMLX}
 
-  alias Nx.Defn.{Compiler, Composite, Expr, Tree}
+  alias Nx.Defn.{Compiler, Expr}
   alias Transmuter.{DeferredTensor, Ops}
   alias Transmuter.Onnx.ModelProto
   alias Transmuter.Ops.{Quantized, Random}
@@ -561,7 +561,6 @@ defmodule Transmuter do
     |> Map.new(&{&1, Map.fetch!(env, &1)})
     |> Map.reject(fn {_name, t} -> Ops.empty?(t) end)
     |> host_outputs(Compiler.current())
-    |> tag_literals(Compiler.current())
   end
 
   @doc """
@@ -610,48 +609,6 @@ defmodule Transmuter do
   defp describe({:strings, _shape, _values}), do: "a string tensor"
   defp describe({:sequence, _elements}), do: "a sequence"
   defp describe(:none), do: "an empty optional"
-
-  @doc group: "Internals"
-  @doc """
-  Puts the values of literal tensors in the compile cache key of EMLX.
-
-  EMLX 0.5 keys its compile cache by the structure of the graph, and a literal tensor adds only its shape and type to the key. Two graphs that differ only in literal values then share one compiled program. A metadata node with a hash of the value puts the value in the key. EMLX compiles a metadata node as its inner node.
-
-  EMLX compiles a kernel of `EMLX.Fast` from the operands in its metadata, so these operands get the tags too.
-  """
-  def tag_literals(outputs, EMLX) do
-    {outputs, _seen} = Composite.traverse(outputs, %{}, &tag_literal/2)
-    outputs
-  end
-
-  def tag_literals(outputs, _compiler), do: outputs
-
-  defp tag_literal(t = %Nx.Tensor{data: %Expr{id: id, op: op, args: args}}, seen) do
-    case seen do
-      %{^id => tagged} ->
-        {tagged, seen}
-
-      %{} when op == :tensor ->
-        tagged = Expr.metadata(t, %{literal: :erlang.md5(Nx.to_binary(hd(args)))})
-        {tagged, Map.put(seen, id, tagged)}
-
-      %{} ->
-        {args, seen} = Tree.apply_args(t, :all, seen, &tag_literal/2)
-        {args, seen} = tag_operands(args, seen)
-        tagged = put_in(t.data.args, args)
-        {tagged, Map.put(seen, id, tagged)}
-    end
-  end
-
-  defp tag_literal(t = %Nx.Tensor{shape: {}}, seen), do: {t, seen}
-  defp tag_literal(t = %Nx.Tensor{}, seen), do: tag_literal(Expr.tensor(t), seen)
-
-  defp tag_operands([expr, meta = %{__EMLX__: kernel}], seen) do
-    {operands, seen} = Enum.map_reduce(kernel.operands, seen, &tag_literal/2)
-    {[expr, %{meta | __EMLX__: %{kernel | operands: operands}}], seen}
-  end
-
-  defp tag_operands(args, seen), do: {args, seen}
 
   @doc false
   def run_nodes(nodes, env, ctx) do

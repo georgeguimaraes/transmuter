@@ -668,7 +668,7 @@ defmodule Transmuter.GraphBreaks do
 
     outputs = Map.take(carried, returns)
     Process.put(ref, {:end, nil, Map.keys(outputs), %{}})
-    Transmuter.tag_literals(outputs, Compiler.current())
+    outputs
   end
 
   defp trace_segment(plan, statics, args, pos, ref) do
@@ -690,7 +690,7 @@ defmodule Transmuter.GraphBreaks do
       |> Map.split_with(fn {_name, value} -> traced?(value) end)
 
     Process.put(ref, {stop, reason, Map.keys(traced), produced})
-    traced |> encode() |> Transmuter.tag_literals(Compiler.current())
+    encode(traced)
   end
 
   # The segment that ends the graph returns the outputs of the tail, which takes the graph
