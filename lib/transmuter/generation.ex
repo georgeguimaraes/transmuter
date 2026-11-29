@@ -75,7 +75,7 @@ defmodule Transmuter.Generation do
     2. The best `num_beams` candidates that do not end are the next beams. Each row takes the cache and the tokens of the row of its beam. The cache entries that the step did not write, such as the cross-attention cache, are the same for all beams of a prompt, so they do not move.
     3. A prompt stops when it cannot improve: it has `num_beams` hypotheses, and its best beam divided by the best length to the power of `length_penalty` scores less than the worst hypothesis. The best length is the length now, or the longest length for `early_stopping: :never` with a positive `length_penalty`. With `early_stopping: true`, a prompt stops when it has `num_beams` hypotheses. The rows of a stopped prompt end, and a slot without a request or with a stopped prompt keeps its rows in place.
 
-  The result of a prompt is its best hypothesis. The scores are f32 as in transformers. Removed tokens have the smallest finite value in place of an infinite one, and a score never goes below it.
+  The result of a prompt is its best hypothesis. The scores are f32 as in transformers. Removed tokens get -inf, as in transformers. The score of a beam never goes below the smallest finite value, so the scores that the host reads are finite.
 
   ## Batches
 
@@ -579,7 +579,7 @@ defmodule Transmuter.Generation do
   # row, the forced tokens get 0 and the other tokens are removed.
   defp forced(at?, ids) do
     fn logits, row ->
-      forced = Nx.select(any_of(logits, ids), 0.0, Nx.Constants.min_finite(:f32))
+      forced = Nx.select(any_of(logits, ids), 0.0, Nx.Constants.neg_infinity(:f32))
       Nx.select(at?.(row), forced, logits)
     end
   end
@@ -601,7 +601,7 @@ defmodule Transmuter.Generation do
     ids |> Enum.map(&Nx.equal(iota, &1)) |> Enum.reduce(&Nx.logical_or/2)
   end
 
-  defp remove(logits, mask), do: Nx.select(mask, Nx.Constants.min_finite(:f32), logits)
+  defp remove(logits, mask), do: Nx.select(mask, Nx.Constants.neg_infinity(:f32), logits)
 
   @inputs ~w(input_ids inputs_embeds attention_mask position_ids num_logits_to_keep use_cache_branch) ++
             [@position_offset, @key_mask, @logit_index]
@@ -4279,9 +4279,8 @@ defmodule Transmuter.Generation do
   defp bits(tensor), do: Nx.bitcast(tensor, :s32)
 
   # The logits processors of Python transformers: repetition penalty, the processors of the
-  # context with the masks in their places, temperature, top-k, top-p. Removed tokens get the
-  # smallest finite value, because EMLX 0.5 does not compile infinite constants. Returns the
-  # scores that the token comes from and the token.
+  # context with the masks in their places, temperature, top-k, top-p. Removed tokens get -inf.
+  # Returns the scores that the token comes from and the token.
   defp select_token(logits, seen, masks, row, key, settings) do
     logits = logits |> Nx.as_type(:f32) |> process(seen, masks, row, settings)
 
@@ -4324,8 +4323,8 @@ defmodule Transmuter.Generation do
   # bits of their scores, their indices in the scores of all beams of the prompt
   # (beam * vocabulary + token) and with token_logprobs the bits of their log-probabilities.
   # The score of a candidate is the log-softmax of the logits after the processors, plus the
-  # score of its beam, as in _beam_search of transformers. Removed tokens of beams at -1e9
-  # stay at the smallest finite value, so the sum is never infinite.
+  # score of its beam, as in _beam_search of transformers. A sum below the smallest finite
+  # value, such as a removed token, takes that value, so the host reads no infinite score.
   defp select_beams(logits, index, seen, masks, row, scores, settings) do
     [logits, index, seen, scores] =
       Enum.map([logits, index, seen, scores], &Nx.vectorize(&1, :rows))
@@ -4395,7 +4394,7 @@ defmodule Transmuter.Generation do
 
   defp top_k(logits, k) when k > 0 and k < elem(logits.shape, 0) do
     {values, _} = largest(logits, k)
-    Nx.select(Nx.less(logits, values[-1]), Nx.Constants.min_finite(:f32), logits)
+    Nx.select(Nx.less(logits, values[-1]), Nx.Constants.neg_infinity(:f32), logits)
   end
 
   defp top_k(logits, _k), do: logits
@@ -4406,7 +4405,7 @@ defmodule Transmuter.Generation do
     probabilities = Serving.softmax(sorted)
     before = Nx.subtract(Nx.cumulative_sum(probabilities), probabilities)
     last = before |> Nx.less(p) |> Nx.sum() |> Nx.subtract(1) |> Nx.max(0)
-    Nx.select(Nx.less(logits, Nx.take(sorted, last)), Nx.Constants.min_finite(:f32), logits)
+    Nx.select(Nx.less(logits, Nx.take(sorted, last)), Nx.Constants.neg_infinity(:f32), logits)
   end
 
   defp top_p(logits, _p), do: logits

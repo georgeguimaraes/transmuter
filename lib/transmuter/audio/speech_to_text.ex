@@ -487,7 +487,7 @@ defmodule Transmuter.Audio.SpeechToText do
     fn logits, row ->
       bounds = bounds(row, begin, eos, max_initial)
       ids = Nx.iota(Nx.shape(logits))
-      min = Nx.Constants.min_finite(:f32)
+      min = Nx.Constants.neg_infinity(:f32)
       timestamp? = Nx.greater_equal(ids, begin)
 
       removed =
