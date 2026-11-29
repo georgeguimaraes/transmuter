@@ -746,16 +746,10 @@ defmodule Transmuter do
       else: Nx.with_default_backend(ctx.backend, fn -> Ops.apply(node, inputs, ctx.opset) end)
   end
 
-  # Nx makes a scalar literal a :constant with the number, which is an atom for an infinity
-  # or NaN, and EMLX cannot compile such a constant. So a scalar is a literal of one
-  # element, reshaped in the trace. Its metadata keeps the host value for Ops.known!/2.
-  defp literal(value = %Nx.Tensor{data: %Nx.BinaryBackend{}, shape: {}}) do
-    value
-    |> Nx.reshape({1})
-    |> Expr.tensor()
-    |> Nx.reshape({})
-    |> Expr.metadata(%{transmuter_value: value})
-  end
+  # Nx makes a scalar literal a :constant with the number. Its metadata keeps the host value
+  # for Ops.known!/2.
+  defp literal(value = %Nx.Tensor{data: %Nx.BinaryBackend{}, shape: {}}),
+    do: value |> Expr.tensor() |> Expr.metadata(%{transmuter_value: value})
 
   defp literal(value = %Nx.Tensor{data: %Nx.BinaryBackend{}}), do: Expr.tensor(value)
   defp literal(value), do: value

@@ -736,9 +736,9 @@ defmodule TransmuterTest do
     )
   end
 
-  # Grounding DINO masks with a static -inf in Where. A scalar literal of one element
-  # compiles on EMLX, where a :constant of an infinity does not. The axis of CumSum is a
-  # static scalar that the host reads, so the graph has no break.
+  # Grounding DINO masks with a static -inf in Where, which the trace makes a :constant of an
+  # infinity. The axis of CumSum is a static scalar that the host reads, so the graph has no
+  # break.
   test "a traced node takes a static infinity and reads a static scalar on the host" do
     float = &%TensorProto{name: "", dims: [], data_type: 1, float_data: [&1]}
     int = &%TensorProto{name: "", dims: [], data_type: 7, int64_data: [&1]}
