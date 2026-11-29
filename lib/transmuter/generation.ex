@@ -105,8 +105,6 @@ defmodule Transmuter.Generation do
 
   `next/3` runs a loop only in a step where each running row takes its new token, with no part of a prompt left. It takes the largest loop of at most `k` steps, at most the new tokens that each running row has left, and at most the tokens of the newest row. So a row that reaches its budget frees its row at the end of the call, and a new row gets its first tokens in calls of 1, 2, 4 ... steps. A text stream gives a chunk only at the end of a word, so the first chunk of a stream does not wait for a long loop. A row that stops at an eos token runs the rest of the call.
 
-  EMLX 0.5 cannot compile the loop of a model, so `compile/3` raises for `:decode_steps` above 1 with `compiler: EMLX`.
-
   ## Device memory
 
   A step makes large device tensors that die at the next step: the selection of the step, the present cache, and in `:append` the old buffers. The garbage collector of the BEAM does not see the size of a device buffer, so it frees them late, and a request of 24 tokens from a prompt with an image kept 13 GB of dead buffers on the EXLA CPU. So each step frees the tensors that it owns with `Nx.backend_deallocate/1`: the selection of the last step after it is read, the present after it is in the cache, and the old buffers of the cache and of the reorder of beam search. A compiler with donation, such as EXLA, writes the present of `:in_place` and `:append` into the buffers of the step before, and the free of a donated buffer does nothing. A present that shares a buffer with a kept tensor stays, as when a merged decoder gives a past back. The embeddings of a step are freed after its call, and when a group ends, generation frees its cache and the rest of its state. Generation never frees the tensors of the caller, such as the outputs of an encoder or the image features.
@@ -1081,11 +1079,6 @@ defmodule Transmuter.Generation do
   """
   def compile(ctx, batch_size, defn_options) do
     unless ctx.vocab, do: raise(ArgumentError, @no_vocab)
-
-    if ctx.decode_steps > 1 and GraphBreaks.compiler(defn_options) == EMLX do
-      raise ArgumentError,
-            ":decode_steps above 1 needs a compiler that compiles a while loop of the model, such as EXLA, and EMLX 0.5 cannot"
-    end
 
     ctx = Map.put(ctx, :backend, Nx.Defn.to_backend(defn_options))
 

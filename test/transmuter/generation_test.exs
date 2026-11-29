@@ -1,8 +1,6 @@
 defmodule Transmuter.GenerationTest do
   use ExUnit.Case, async: true
 
-  import Transmuter.TestBackend, only: [needs: 1]
-
   # Beam search. The references come from the generate function of Python transformers with
   # num_beams, see the beam search section of test/support/pipeline_references.py. Each case
   # gives another text than greedy selection, or another text than another row of its table.
@@ -1176,9 +1174,7 @@ defmodule Transmuter.GenerationTest do
   # token or at its budget. The rows get their first tokens in calls of 1, 2 and 4 steps, one
   # row stops at an eos token inside a call, and 10 new tokens are not a multiple of 4. The
   # loops give the tokens and the log-probabilities of one step for each call, in both cache
-  # modes of buffers, with greedy selection and with sampling. EMLX 0.5 cannot compile the
-  # loops.
-  needs(:exla)
+  # modes of buffers, with greedy selection and with sampling.
   @tag ci_partition: 10
   test "decode loops give the tokens and log-probabilities of one step for each call" do
     sources = [
@@ -1217,8 +1213,6 @@ defmodule Transmuter.GenerationTest do
   # A decoder that takes inputs_embeds runs the nodes of its embedding model in the decode
   # loop, before its own nodes. The rows of different prompt lengths give the tokens and the
   # log-probabilities of one step for each call.
-  needs(:exla)
-
   test "a decode loop runs the embedding model of a decoder with :embed" do
     source = "onnx-internal-testing/tiny-random-Gemma3ForConditionalGeneration"
     repo = Transmuter.Repo.load!({:hf, source})
@@ -1244,8 +1238,6 @@ defmodule Transmuter.GenerationTest do
 
   # The timestamp processor of Whisper runs in the decode loop, in a while loop of the
   # compiled call, and gives the chunks and the log-probabilities of one step for each call.
-  needs(:exla)
-
   test "the timestamps of Whisper in a decode loop give the chunks of one step for each call" do
     audio = Nx.from_binary(File.read!("test/fixtures/librispeech_0.f32"), :f32)
 
