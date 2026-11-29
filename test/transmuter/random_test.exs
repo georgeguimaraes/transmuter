@@ -10,8 +10,8 @@ defmodule Transmuter.RandomTest do
     for {name, ours, theirs} <- [
           {"fold_in", Transmuter.Random.fold_in(key, 99), Nx.Random.fold_in(key, 99)},
           {"fold_in of a tensor",
-           Transmuter.Random.fold_in(key, Nx.tensor([[1, 2 ** 40], [3, 4]])),
-           Nx.Random.fold_in(key, Nx.tensor([[1, 2 ** 40], [3, 4]]))},
+           Transmuter.Random.fold_in(key, Nx.tensor([[1, 2 ** 40], [3, 4]], type: :s64)),
+           Nx.Random.fold_in(key, Nx.tensor([[1, 2 ** 40], [3, 4]], type: :s64))},
           {"fold_in of vectorized keys", Transmuter.Random.fold_in(keys, 5),
            Nx.Random.fold_in(keys, 5)},
           {"uniform, even size",
