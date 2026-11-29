@@ -378,9 +378,9 @@ defmodule Transmuter.Ops do
   end
 
   @doc """
-  Returns how `EMLX.Fast.scaled_dot_product_attention` reaches a fused kernel of MLX 0.32.0 for attention of these shapes: q `{batch, heads, s, d}`, k `{batch, kv_heads, t, d}` and a v head size `dv`. `mask` is `:none`, `:array` or `:causal`.
+  Returns how `EMLX.Fast.scaled_dot_product_attention` reaches a fused kernel of MLX 0.32.4 for attention of these shapes: q `{batch, heads, s, d}`, k `{batch, kv_heads, t, d}` and a v head size `dv`. `mask` is `:none`, `:array` or `:causal`.
 
-  MLX decides in `ScaledDotProductAttention::use_fallback` (mlx/backend/metal/scaled_dot_product_attention.cpp:591-641 of MLX 0.32.0). The "vector" kernel takes s <= 8, s <= t, s * heads / kv_heads <= 32, and a head size of 64, 96, 128 or 256 (or d = 192 with dv = 128). The "full" kernel takes s > 8, d = dv of 64, 80 or 128, and no mask, an array mask, or a causal mask with s <= t. Other shapes take the fallback of mlx/fast.cpp, which builds the scores of all queries and keys at once.
+  MLX decides in `has_fused_kernel` and `ScaledDotProductAttention::use_fallback` (mlx/backend/metal/scaled_dot_product_attention.cpp:934-1050 and 1390-1464 of MLX 0.32.4). The "vector" kernel takes s <= 8, s <= t, s * heads / kv_heads <= 32, and d = dv of 64, 96, 128 or 256, or (d, dv) of (192, 128) or (96, 64). The "full" kernel takes s > 8, d = dv of 64, 72, 80, 96 or 128, or (d, dv) of (96, 64), and no mask, an array mask, or a causal mask with s <= t. MLX also has kernels for head sizes 192, 256 and 512 that it takes only for some types, lengths and GPUs, so this function does not count them. Other shapes take the fallback of mlx/fast.cpp, which builds the scores of all queries and keys at once.
 
   Returns `:fused` when a kernel takes the shapes, `{:pad, size}` when q, k and v with zeros up to the head size `size` take a kernel and `size` is at most 1.25 times d, or `:plain` otherwise. Zeros after the head size do not change q * k, and the values of the zero columns of v are sliced off.
   """
@@ -390,7 +390,7 @@ defmodule Transmuter.Ops do
 
     padded =
       d == dv &&
-        Enum.find([64, 80, 96, 128, 256], &(&1 > d and &1 * 4 <= d * 5 and fused?.(&1, &1)))
+        Enum.find([64, 72, 80, 96, 128, 256], &(&1 > d and &1 * 4 <= d * 5 and fused?.(&1, &1)))
 
     cond do
       fused?.(d, dv) -> :fused
@@ -401,11 +401,13 @@ defmodule Transmuter.Ops do
 
   defp vector_kernel?(s, t, group, d, dv) do
     s <= 8 and s <= t and s * group <= 32 and
-      ((d == dv and d in [64, 96, 128, 256]) or (d == 192 and dv == 128))
+      ((d == dv and d in [64, 96, 128, 256]) or {d, dv} in [{192, 128}, {96, 64}])
   end
 
-  defp full_kernel?(s, t, d, dv, mask),
-    do: s > 8 and d == dv and d in [64, 80, 128] and (mask != :causal or s <= t)
+  defp full_kernel?(s, t, d, dv, mask) do
+    s > 8 and ((d == dv and d in [64, 72, 80, 96, 128]) or {d, dv} == {96, 64}) and
+      (mask != :causal or s <= t)
+  end
 
   @doc """
   Normalizes `x` over `axes` with `fun`, a kernel of `EMLX.Fast` that normalizes the last axis.
