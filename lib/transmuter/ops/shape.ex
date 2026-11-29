@@ -95,9 +95,6 @@ defmodule Transmuter.Ops.Shape do
       else: Nx.tile(a, repeats)
   end
 
-  # A reshape, as for Unsqueeze: a compiled Nx.squeeze of a squeeze raises when an axis of the
-  # inner squeeze comes after an axis of the outer one (merge_squeeze/3 of Nx.Defn.Expr, nx
-  # 1.0.0), as in the two squeezes of the rotary table of the merged llama2.c export.
   defp op(node = %{op_type: "Squeeze"}, [a | rest]) do
     dims = a |> Nx.shape() |> Tuple.to_list()
 
@@ -112,8 +109,7 @@ defmodule Transmuter.Ops.Shape do
             "Squeeze takes axes of size 1, got #{inspect(axes)} of #{inspect(dims)}"
     end
 
-    shape = for {dim, axis} <- Enum.with_index(dims), axis not in axes, do: dim
-    Nx.reshape(a, List.to_tuple(shape))
+    Nx.squeeze(a, axes: axes)
   end
 
   defp op(%{op_type: "Size"}, [a]), do: a |> shape_of() |> Tuple.product() |> static_tensor(:s64)
