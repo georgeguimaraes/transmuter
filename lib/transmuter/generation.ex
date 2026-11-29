@@ -1133,7 +1133,6 @@ defmodule Transmuter.Generation do
     ctx =
       ctx
       |> Map.put(:run, fn inputs, static -> runs[static].(inputs) end)
-      |> Map.put(:compile_concurrency, compile_concurrency(defn_options))
       |> Map.put(:run_steps, compile_loop(ctx, state, opts, batch_size))
       |> Map.put(
         :loop_model,
@@ -2195,17 +2194,17 @@ defmodule Transmuter.Generation do
   # ctx.run_steps (`field`), and compiles those calls first in parallel tasks. A first pass
   # runs each item up to its call, keeps the templates of the inputs of the call and stops
   # there, so nothing runs on the model. The tasks then call the compiled functions with the
-  # templates, which only compiles them (see Transmuter.GraphBreaks), at most
-  # ctx.compile_concurrency at a time and without device memory. The items then run, and
-  # their calls find the compiled segments.
+  # templates, which only compiles them (see Transmuter.GraphBreaks), one for each scheduler
+  # at a time and without device memory. The items then run, and their calls find the
+  # compiled segments.
   defp run_items(ctx, field, items) do
-    if ctx.compile_concurrency > 1 and items != [] do
+    if System.schedulers_online() > 1 and items != [] do
       calls = record_calls(ctx, field, items)
 
       calls
       |> Task.async_stream(
         fn {key, inputs, static} -> call_of(ctx, field, key).(inputs, static) end,
-        max_concurrency: ctx.compile_concurrency,
+        max_concurrency: System.schedulers_online(),
         ordered: false,
         timeout: :infinity
       )
@@ -2265,12 +2264,6 @@ defmodule Transmuter.Generation do
 
   defp shape_of(tensor = %Nx.Tensor{}), do: {Nx.shape(tensor), Nx.type(tensor)}
   defp shape_of(other), do: other
-
-  # The compiles of compile_steps/3 that can run at the same time: one for each scheduler, and
-  # one with EMLX, whose compile cache belongs to the first process that compiles.
-  defp compile_concurrency(defn_options) do
-    if GraphBreaks.compiler(defn_options) == EMLX, do: 1, else: System.schedulers_online()
-  end
 
   # The capacity and the width of each first step of a new group of a merged decoder, on its
   # branch without cache: for each prompt length up to the largest capacity, the width of the
