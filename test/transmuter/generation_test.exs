@@ -832,14 +832,7 @@ defmodule Transmuter.GenerationTest do
 
       assert Nx.to_binary(moved.state.history) == Nx.to_binary(expected_history)
 
-      # EMLX 0.5 raises on the deallocation of a free tensor, in EMLX.unwrap!/1.
-      freed? = fn tensor ->
-        try do
-          Nx.backend_deallocate(tensor) == :already_deallocated
-        rescue
-          FunctionClauseError -> true
-        end
-      end
+      freed? = &(Nx.backend_deallocate(&1) == :already_deallocated)
 
       assert Enum.all?([history | Map.values(cache)], freed?)
 
@@ -3243,15 +3236,11 @@ defmodule Transmuter.GenerationBitsTest do
 end
 
 defmodule Transmuter.GenerationMemoryTest do
-  # The memory of the EXLA client is shared by all processes, so this test runs alone. It has
-  # no :ci_partition tag, so it runs in EXLA partition 1, and an --only of a partition cannot
-  # select it on EMLX.
+  # The device memory is shared by all processes, so this test runs alone. It has no
+  # :ci_partition tag, so it runs in EXLA partition 1.
   use ExUnit.Case, async: false
 
-  import Transmuter.TestBackend, only: [module_needs: 1]
-
   @moduletag :hub
-  module_needs(:exla)
   @moduletag timeout: 900_000
 
   @opts [
@@ -3263,15 +3252,12 @@ defmodule Transmuter.GenerationMemoryTest do
 
   # Generation frees the device tensors that it makes: the dead cache of each step, and the
   # cache and the rest of the state of a group when it ends. So after a request, the client
-  # holds what it held before, within a margin for its own buffers. EMLX 0.5 frees an MLX array
-  # only when the BEAM collects its tensor, also after Nx.backend_deallocate/1, so the test
-  # runs on EXLA.
+  # holds what it held before, within a margin for its own buffers.
   test "a request leaves no device memory, with greedy selection and with beams" do
     opts = [outputs: &Generation.outputs/1, variant: :q4] ++ @opts
     source = {:hf, "onnx-community/SmolLM2-135M-Instruct-ONNX"}
     {repo, model, _tokenizer} = Transmuter.Serving.load!(source, opts, :q4)
-    client = EXLA.Client.fetch!(Keyword.fetch!(elem(@opts[:backend], 1), :client))
-    allocated = fn -> EXLA.Client.get_memory_statistics(client).allocated end
+    allocated = fn -> allocated(@opts[:backend]) end
 
     for num_beams <- [1, 2] do
       ctx = Generation.context(repo, model, max_new_tokens: 8, num_beams: num_beams)
@@ -3297,6 +3283,13 @@ defmodule Transmuter.GenerationMemoryTest do
       assert left < 4_000_000
     end
   end
+
+  defp allocated({EXLA.Backend, opts}) do
+    client = EXLA.Client.fetch!(Keyword.fetch!(opts, :client))
+    EXLA.Client.get_memory_statistics(client).allocated
+  end
+
+  defp allocated({EMLX.Backend, _opts}), do: EMLX.memory_info().active_memory
 end
 
 defmodule Transmuter.GenerationCapacityTest do
