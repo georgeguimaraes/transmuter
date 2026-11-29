@@ -9,7 +9,6 @@ defmodule Transmuter.Ops.Sequence do
       attr: 3,
       normalize_axis: 2,
       scalar!: 1,
-      shape_of: 1,
       split_along: 3,
       static_tensor: 2,
       values!: 1
@@ -78,8 +77,8 @@ defmodule Transmuter.Ops.Sequence do
     axis = attr(node, "axis")
 
     if attr(node, "new_axis", 0) == 1 do
-      axis = normalize_axis(axis, tuple_size(shape_of(hd(elements))) + 1)
-      elements |> Enum.map(&new_axis(&1, axis)) |> Shape.concatenate(axis)
+      axis = normalize_axis(axis, Nx.rank(hd(elements)) + 1)
+      elements |> Enum.map(&Nx.new_axis(&1, axis)) |> Shape.concatenate(axis)
     else
       Shape.concatenate(elements, axis)
     end
@@ -95,9 +94,6 @@ defmodule Transmuter.Ops.Sequence do
     do: raise(ArgumentError, "the optional input is empty")
 
   defp op(%{op_type: "OptionalGetElement"}, [value]), do: value
-
-  defp new_axis({:empty, shape}, axis), do: {:empty, Tuple.insert_at(shape, axis, 1)}
-  defp new_axis(t, axis), do: Nx.new_axis(t, axis)
 
   # A negative position counts from the end of the sequence.
   defp position!(position, count, last) do

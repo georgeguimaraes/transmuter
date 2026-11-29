@@ -319,10 +319,11 @@ defmodule Transmuter.OpsTest do
       Nx.Defn.debug_expr(&expand.(&1, [2, 3])).(Nx.template({2, 2}, :f32))
     end
 
-    assert expand.({:empty, {0, 1}}, [0, 3]) == {:empty, {0, 3}}
+    empty = Transmuter.Ops.empty({0, 1}, :f32)
+    assert expand.(empty, [0, 3]) == Transmuter.Ops.empty({0, 3}, :f32)
 
     assert_raise RuntimeError, ~r/cannot broadcast the shape \{0, 1\} to \{2, 3\}/, fn ->
-      expand.({:empty, {0, 1}}, [2, 3])
+      expand.(empty, [2, 3])
     end
   end
 
@@ -791,7 +792,7 @@ defmodule Transmuter.OpsTest do
 
   defp read(dir, %{"file" => file, "dtype" => type, "shape" => shape}, backend) do
     if 0 in shape do
-      {:empty, List.to_tuple(shape)}
+      Transmuter.Ops.empty(List.to_tuple(shape), String.to_atom(type))
     else
       dir
       |> Path.join(file)

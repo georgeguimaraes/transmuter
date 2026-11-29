@@ -36,7 +36,6 @@ defmodule Transmuter.Ops.Transformer do
       on_axis: 3,
       optional: 2,
       scalar!: 1,
-      shape_of: 1,
       softmax_last: 1,
       split_along: 3,
       widen: 2
@@ -545,7 +544,7 @@ defmodule Transmuter.Ops.Transformer do
     kv_heads = attr(node, "kv_num_heads")
     {q, k, v} = split_packed_qkv(q, k, v, heads, kv_heads)
     {b, s, _} = Nx.shape(q)
-    rows = elem(shape_of(past_k), 0)
+    rows = Nx.axis_size(past_k, 0)
     total_len = scalar!(total_len)
 
     q = to_heads(q, heads)
@@ -583,7 +582,7 @@ defmodule Transmuter.Ops.Transformer do
         {q, k}
       end
 
-    capacity = max(elem(shape_of(past_k), 2), total_len)
+    capacity = max(Nx.axis_size(past_k, 2), total_len)
     present_k = write_cache(past_k, k, token_rows, writes, capacity)
     present_v = write_cache(past_v, v, token_rows, writes, capacity)
 
@@ -688,7 +687,7 @@ defmodule Transmuter.Ops.Transformer do
   # Runtime does. Generation gives buffers with room for the new rows, so none falls after
   # the buffer.
   defp write_cache(past, new, token_rows, writes, capacity) do
-    {rows, heads, past_len, head_size} = shape_of(past)
+    {rows, heads, past_len, head_size} = Nx.shape(past)
     {b, _heads, s, _head_size} = Nx.shape(new)
     zero = Nx.tensor(0, type: Nx.type(new))
 

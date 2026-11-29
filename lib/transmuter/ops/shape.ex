@@ -8,13 +8,13 @@ defmodule Transmuter.Ops.Shape do
       attr: 2,
       attr: 3,
       dtype: 1,
+      empty: 2,
       empty?: 1,
       known!: 2,
       known?: 1,
       normalize_axis: 2,
       on_axis: 3,
       scalar!: 1,
-      shape_of: 1,
       split_along: 3,
       static?: 1,
       static_tensor: 2,
@@ -34,7 +34,6 @@ defmodule Transmuter.Ops.Shape do
   @doc false
   def apply(node, inputs), do: node |> op(inputs) |> List.wrap()
 
-  defp op(%{op_type: "Cast"}, [empty = {:empty, _shape}]), do: empty
   # A cast to BOOL (9) is true for every value that is not zero.
   defp op(node = %{op_type: "Cast"}, [a]) do
     case attr(node, "to") do
@@ -67,7 +66,7 @@ defmodule Transmuter.Ops.Shape do
     # The fill value is a constant of the default backend, so a traced function builds the
     # output on the device.
     if 0 in dims,
-      do: {:empty, List.to_tuple(dims)},
+      do: empty(List.to_tuple(dims), Nx.type(value)),
       else:
         value
         |> Nx.reshape({})
@@ -81,18 +80,19 @@ defmodule Transmuter.Ops.Shape do
     pad = List.duplicate(1, tuple_size(out) - Nx.rank(a)) ++ Tuple.to_list(Nx.shape(a))
 
     if 0 in Tuple.to_list(out),
-      do: {:empty, out},
+      do: empty(out, Nx.type(a)),
       else: a |> Nx.reshape(List.to_tuple(pad)) |> Nx.broadcast(out)
   end
 
   defp op(%{op_type: "Tile"}, [a, repeats]) do
     repeats = values!(repeats)
 
-    if 0 in repeats,
-      do:
-        {:empty,
-         a |> Nx.shape() |> Tuple.to_list() |> Enum.zip_with(repeats, &*/2) |> List.to_tuple()},
-      else: Nx.tile(a, repeats)
+    if 0 in repeats do
+      shape = a |> Nx.shape() |> Tuple.to_list() |> Enum.zip_with(repeats, &*/2)
+      empty(List.to_tuple(shape), Nx.type(a))
+    else
+      Nx.tile(a, repeats)
+    end
   end
 
   defp op(node = %{op_type: "Squeeze"}, [a | rest]) do
@@ -112,11 +112,11 @@ defmodule Transmuter.Ops.Shape do
     Nx.squeeze(a, axes: axes)
   end
 
-  defp op(%{op_type: "Size"}, [a]), do: a |> shape_of() |> Tuple.product() |> static_tensor(:s64)
+  defp op(%{op_type: "Size"}, [a]), do: a |> Nx.shape() |> Tuple.product() |> static_tensor(:s64)
 
   # start and end (opset 15) slice the dims, and are clamped to the rank like Slice.
   defp op(node = %{op_type: "Shape"}, [a]) do
-    dims = a |> shape_of() |> Tuple.to_list()
+    dims = a |> Nx.shape() |> Tuple.to_list()
     rank = length(dims)
     clamp = &(&1 |> normalize_axis(rank) |> max(0) |> min(rank))
     first = clamp.(attr(node, "start", 0))
@@ -169,7 +169,7 @@ defmodule Transmuter.Ops.Shape do
     [starts, ends, axes, steps]
     |> Enum.zip()
     |> Enum.reduce(data, fn {s, e, ax, step}, acc ->
-      shape = shape_of(acc)
+      shape = Nx.shape(acc)
       ax = normalize_axis(ax, tuple_size(shape))
       dim = elem(shape, ax)
       s = if s < 0, do: s + dim, else: s
@@ -181,7 +181,7 @@ defmodule Transmuter.Ops.Shape do
           else: Enum.to_list(min(max(s, 0), dim - 1)..(min(max(e, -1), dim - 1) + 1)//step)
 
       cond do
-        indices == [] or empty?(acc) -> {:empty, put_elem(shape, ax, length(indices))}
+        indices == [] or empty?(acc) -> empty(put_elem(shape, ax, length(indices)), Nx.type(acc))
         step == 1 -> Nx.slice_along_axis(acc, hd(indices), length(indices), axis: ax)
         true -> Nx.take(acc, static_tensor(indices, :s64), axis: ax)
       end
@@ -201,9 +201,7 @@ defmodule Transmuter.Ops.Shape do
     [start, limit, delta] = Enum.map([start_t, limit, delta], &scalar!/1)
     n = max(ceil((limit - start) / delta), 0)
 
-    if n == 0,
-      do: {:empty, {0}},
-      else: static_tensor(Enum.map(0..(n - 1)//1, &(start + &1 * delta)), Nx.type(start_t))
+    static_tensor(Enum.map(0..(n - 1)//1, &(start + &1 * delta)), Nx.type(start_t))
   end
 
   defp op(node = %{op_type: "Split"}, [a | rest]) do
@@ -280,10 +278,6 @@ defmodule Transmuter.Ops.Shape do
     |> Nx.transpose(axes: [0, 3, 5, 1, 2, 4])
     |> Nx.reshape({n, c * b * b, div(h, b), div(w, b)})
   end
-
-  defp op(%{op_type: scatter}, [data, {:empty, _}, {:empty, _}])
-       when scatter in ["ScatterElements", "Scatter", "ScatterND"],
-       do: data
 
   # Each update goes to its own coordinates with the index replacing the axis coordinate.
   # Scatter is the old name of ScatterElements.
@@ -406,7 +400,7 @@ defmodule Transmuter.Ops.Shape do
       |> Enum.map(&unravel(elem(&1, 1), Nx.shape(a)))
 
     if coords == [],
-      do: {:empty, {Nx.rank(a), 0}},
+      do: empty({Nx.rank(a), 0}, :s64),
       else: coords |> Enum.zip_with(& &1) |> static_tensor(:s64)
   end
 
@@ -467,7 +461,7 @@ defmodule Transmuter.Ops.Shape do
       |> Enum.flat_map(fn {keep, i} -> if keep != 0, do: [i], else: [] end)
 
     if indices == [],
-      do: {:empty, x |> Nx.shape() |> put_elem(axis, 0)},
+      do: empty(put_elem(Nx.shape(x), axis, 0), Nx.type(x)),
       else: Nx.take(x, static_tensor(indices, :s64), axis: axis)
   end
 
@@ -504,12 +498,13 @@ defmodule Transmuter.Ops.Shape do
   Concatenates tensors and zero-size values along `axis`. Zero-size values add nothing, so they are left out.
   """
   def concatenate(values, axis) do
-    shapes = Enum.map(values, &shape_of/1)
+    shapes = Enum.map(values, &Nx.shape/1)
     axis = normalize_axis(axis, tuple_size(hd(shapes)))
 
     case Enum.reject(values, &empty?/1) do
       [] ->
-        {:empty, put_elem(hd(shapes), axis, shapes |> Enum.map(&elem(&1, axis)) |> Enum.sum())}
+        size = shapes |> Enum.map(&elem(&1, axis)) |> Enum.sum()
+        empty(put_elem(hd(shapes), axis, size), Nx.type(hd(values)))
 
       tensors ->
         Nx.concatenate(tensors, axis: axis)
@@ -525,16 +520,21 @@ defmodule Transmuter.Ops.Shape do
     |> Enum.reverse()
   end
 
+  # A scatter without updates gives the data, and zero-size updates stay on the host.
+  defp scatter(data, coords, updates, reduction, opts) do
+    if empty?(updates), do: data, else: update(data, coords, updates, reduction, opts)
+  end
+
   # Updates to one position apply in order. A reduction other than add reads the value
   # that the updates before it left, so with known indices each round applies the next
   # update of every position.
-  defp scatter(data, coords, updates, "none", opts),
+  defp update(data, coords, updates, "none", opts),
     do: Nx.indexed_put(data, coords, updates, opts)
 
-  defp scatter(data, coords, updates, "add", opts),
+  defp update(data, coords, updates, "add", opts),
     do: Nx.indexed_add(data, coords, updates, opts)
 
-  defp scatter(data, coords, updates, reduction, opts) do
+  defp update(data, coords, updates, reduction, opts) do
     combine =
       case reduction do
         "mul" -> &Nx.multiply/2

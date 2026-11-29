@@ -5,6 +5,7 @@ defmodule Transmuter.Ops.Vision do
 
   import Transmuter.Ops,
     only: [
+      empty: 2,
       attr: 2,
       attr: 3,
       known!: 2,
@@ -344,7 +345,7 @@ defmodule Transmuter.Ops.Vision do
         end
 
       {:error, _reason} ->
-        {:empty, {0}}
+        empty({0}, :u8)
     end
   end
 
@@ -399,7 +400,7 @@ defmodule Transmuter.Ops.Vision do
         |> Enum.map(&[batch, rem(row, classes), &1])
       end)
 
-    if selected == [], do: {:empty, {0, 3}}, else: static_tensor(selected, :s64)
+    if selected == [], do: empty({0, 3}, :s64), else: static_tensor(selected, :s64)
   end
 
   # Corners and area in f32 arithmetic, so IoU ties fall the same way as in ONNX Runtime.

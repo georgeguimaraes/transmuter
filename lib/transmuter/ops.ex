@@ -1,6 +1,6 @@
 defmodule Transmuter.Ops do
   @moduledoc """
-  ONNX operators as Nx calls. Values known at trace time live on Nx.BinaryBackend ("static"), so shape arithmetic folds to plain integers while tracing. Nx has no zero-size tensors, so a zero-size value is {:empty, shape}.
+  ONNX operators as Nx calls. Values known at trace time live on Nx.BinaryBackend ("static"), so shape arithmetic folds to plain integers while tracing. A zero-size value is a static tensor with a dimension of 0 (see `empty/2`). It stays on the host: no trace, compiled function or device holds it.
   """
 
   require Logger
@@ -120,17 +120,31 @@ defmodule Transmuter.Ops do
 
         # A product over an empty axis is zero, so its output is not empty.
         if 0 in Tuple.to_list(shape),
-          do: [{:empty, shape}],
+          do: [empty(shape, empty_type(node, inputs))],
           else: [Nx.broadcast(Nx.tensor(0, type: zero_type(inputs)), shape)]
 
       node.op_type in Elementwise.op_types() and node.op_type != "SwiGLU" and
           Enum.any?(inputs, &empty?/1) ->
-        [{:empty, broadcast_shape(for input <- inputs, input != nil, do: shape_of(input))}]
+        shape = broadcast_shape(for input <- inputs, input != nil, do: Nx.shape(input))
+        Elementwise.apply(node, Enum.map(inputs, &on_host(&1, shape)))
 
       true ->
         nil
     end
   end
+
+  # An element-wise operator with a zero-size output runs on the host: each input that is not
+  # static becomes a zero-size value of the output shape, so the operator gives the type.
+  defp on_host(input = %Nx.Tensor{}, shape),
+    do: if(static?(input), do: input, else: empty(shape, Nx.type(input)))
+
+  defp on_host(input, _shape), do: input
+
+  # The type of the zero-size output of an operator of @empty_through: the type of the values
+  # of OneHot, the indices of NonMaxSuppression, and else the type of the first input.
+  defp empty_type(%{op_type: "OneHot"}, [_indices, _depth, values]), do: Nx.type(values)
+  defp empty_type(%{op_type: "NonMaxSuppression"}, _inputs), do: {:s, 64}
+  defp empty_type(_node, [first | _]), do: Nx.type(first)
 
   defp dispatch_op(node, inputs, opset) do
     cond do
@@ -268,7 +282,7 @@ defmodule Transmuter.Ops do
     ]
   end
 
-  defp shape_list(t), do: t |> shape_of() |> Tuple.to_list()
+  defp shape_list(t), do: t |> Nx.shape() |> Tuple.to_list()
 
   defp zero_type(inputs) do
     case Enum.find(inputs, &is_struct(&1, Nx.Tensor)) do
@@ -277,22 +291,21 @@ defmodule Transmuter.Ops do
     end
   end
 
-  @doc false
-  def empty?({:empty, _shape}), do: true
-  def empty?(_), do: false
-
   @doc """
-  Returns the shape of a tensor or of a zero-size value.
+  Returns a zero-size value: a static tensor of `shape`, which has a dimension of 0, and `type`.
   """
-  def shape_of({:empty, shape}), do: shape
-  def shape_of(t), do: Nx.shape(t)
+  def empty(shape, type),
+    do: Nx.broadcast(Nx.tensor(0, type: type, backend: Nx.BinaryBackend), shape)
+
+  @doc false
+  def empty?(t = %Nx.Tensor{}), do: Nx.size(t) == 0
+  def empty?(_), do: false
 
   @doc """
   Returns whether a value is known before the graph runs.
 
-  Values that Nx cannot hold live in the graph environment as host terms: a string tensor is `{:strings, shape, values}`, a sequence is `{:sequence, elements}`, an empty optional is `:none` and a zero-size tensor is `{:empty, shape}`.
+  Values that Nx cannot hold live in the graph environment as host terms: a string tensor is `{:strings, shape, values}`, a sequence is `{:sequence, elements}`, and an empty optional is `:none`.
   """
-  def static?({:empty, _shape}), do: true
   def static?(:none), do: true
   def static?({:strings, _shape, _values}), do: true
   def static?({:sequence, elements}), do: Enum.all?(elements, &static?/1)
@@ -300,7 +313,6 @@ defmodule Transmuter.Ops do
   def static?(_), do: false
 
   @doc false
-  def values!({:empty, _shape}), do: []
   def values!(t), do: t |> known!("a value that decides a shape") |> Nx.to_flat_list()
 
   @doc false
@@ -349,7 +361,6 @@ defmodule Transmuter.Ops do
 
   Concrete values can be read on the host: static ones, literals and constants of a traced function, large values that it folds from static values, and every tensor when the model runs eagerly. Other values inside a traced function are unknown.
   """
-  def known?({:empty, _shape}), do: true
   def known?(:none), do: true
   def known?({:strings, _shape, _values}), do: true
   def known?({:sequence, elements}), do: Enum.all?(elements, &known?/1)
@@ -427,7 +438,6 @@ defmodule Transmuter.Ops do
   end
 
   @doc false
-  def static_tensor([], _type), do: {:empty, {0}}
   def static_tensor(list, type), do: Nx.tensor(list, type: type, backend: Nx.BinaryBackend)
 
   @doc false
@@ -454,7 +464,7 @@ defmodule Transmuter.Ops do
   def split_along(t, sizes, axis) do
     sizes
     |> Enum.map_reduce(0, fn
-      0, start -> {{:empty, t |> Nx.shape() |> put_elem(axis, 0)}, start}
+      0, start -> {empty(put_elem(Nx.shape(t), axis, 0), Nx.type(t)), start}
       size, start -> {Nx.slice_along_axis(t, start, size, axis: axis), start + size}
     end)
     |> elem(0)
@@ -597,10 +607,6 @@ defmodule Transmuter.Ops do
 
   def tensor(t = %{data_location: :EXTERNAL}, file), do: t |> read_external(file) |> tensor(file)
 
-  def tensor(%{dims: dims} = t, _file) when dims != [] do
-    if 0 in dims, do: {:empty, List.to_tuple(dims)}, else: tensor_data(t)
-  end
-
   def tensor(t, _file), do: tensor_data(t)
 
   @doc """
@@ -663,6 +669,7 @@ defmodule Transmuter.Ops do
         t.int64_data != [] -> static_tensor(t.int64_data, type)
         t.int32_data != [] -> static_tensor(t.int32_data, type)
         t.double_data != [] -> static_tensor(t.double_data, type)
+        true -> static_tensor([], type)
       end
 
     Nx.reshape(flat, List.to_tuple(dims))

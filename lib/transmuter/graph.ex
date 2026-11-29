@@ -396,7 +396,6 @@ defmodule Transmuter.Graph do
     if size <= @small_tensor do
       case Ops.tensor(t) do
         {:strings, _shape, values} -> values
-        {:empty, _shape} -> []
         value -> if dims == [], do: Nx.to_number(value), else: Nx.to_flat_list(value)
       end
     else

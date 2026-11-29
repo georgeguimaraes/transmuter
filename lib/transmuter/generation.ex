@@ -422,8 +422,8 @@ defmodule Transmuter.Generation do
 
         inputs =
           for name <- cache, into: inputs do
-            {_type, [_batch, heads, _length, head_dim]} = model.input_types[name]
-            {name, {:empty, {batch_size, heads, 0, head_dim}}}
+            {type, [_batch, heads, _length, head_dim]} = model.input_types[name]
+            {name, Ops.empty({batch_size, heads, 0, head_dim}, type)}
           end
 
         static =
@@ -2259,7 +2259,10 @@ defmodule Transmuter.Generation do
   defp call_of(ctx, :run, :run), do: ctx.run
   defp call_of(ctx, :run_steps, k), do: ctx.run_steps[k]
 
-  defp template(tensor = %Nx.Tensor{}), do: Nx.to_template(tensor)
+  # A zero-size value holds no data, and it is a static value of the call (see Transmuter.Ops).
+  defp template(tensor = %Nx.Tensor{}),
+    do: if(Ops.empty?(tensor), do: tensor, else: Nx.to_template(tensor))
+
   defp template(other), do: other
 
   defp shape_of(tensor = %Nx.Tensor{}), do: {Nx.shape(tensor), Nx.type(tensor)}

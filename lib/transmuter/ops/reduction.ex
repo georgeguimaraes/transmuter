@@ -3,7 +3,8 @@ defmodule Transmuter.Ops.Reduction do
   Reductions along axes, arg reductions, cumulative sums and products, and TopK.
   """
 
-  import Transmuter.Ops, only: [attr: 3, normalize_axis: 2, scalar!: 1, values_or_attr: 4]
+  import Transmuter.Ops,
+    only: [attr: 3, empty: 2, normalize_axis: 2, scalar!: 1, values_or_attr: 4]
 
   @op_types ~w(ReduceSum ReduceMean CumSum TopK CumProd ReduceMax ReduceMin ReduceProd ReduceL2
                ReduceSumSquare ReduceL1 ReduceLogSum ReduceLogSumExp ArgMax ArgMin)
@@ -66,8 +67,8 @@ defmodule Transmuter.Ops.Reduction do
 
     cond do
       k == 0 ->
-        empty = {:empty, x |> Nx.shape() |> put_elem(axis, 0)}
-        [empty, empty]
+        shape = put_elem(Nx.shape(x), axis, 0)
+        [empty(shape, Nx.type(x)), empty(shape, :s64)]
 
       # One value is an arg reduction, which keeps the lower index among equal values.
       k == 1 ->

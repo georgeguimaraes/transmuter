@@ -7,7 +7,7 @@ defmodule Transmuter.Vision.MaskGeneration do
   The client puts the prompts of an image into tensors: the points `{prompts, points, 2}` and the labels `{prompts, points}`, with the label -10 after the points of a shorter prompt, and the boxes `{prompts, 4}` with a flag for each prompt that has a box. The serving gives the decoder the points of each prompt without the padding, because the decoder of SAM attends also to a padding point, so the padding changes the masks. The decoder compiles once for each number of points with or without a box.
   """
 
-  alias Transmuter.{Featurizer, Hub, Repo, Serving}
+  alias Transmuter.{Featurizer, Hub, Ops, Repo, Serving}
 
   # The compiled decoder keeps this many prompt shapes.
   @prompt_shapes 32
@@ -201,7 +201,10 @@ defmodule Transmuter.Vision.MaskGeneration do
             "input_points" => Nx.slice(inputs["points"], [0, i, 0, 0], [1, 1, count, 2]),
             "input_labels" => Nx.slice(inputs["labels"], [0, i, 0], [1, 1, count])
           },
-          else: %{"input_points" => {:empty, {1, 1, 0, 2}}, "input_labels" => {:empty, {1, 1, 0}}}
+          else: %{
+            "input_points" => Ops.empty({1, 1, 0, 2}, Nx.type(inputs["points"])),
+            "input_labels" => Ops.empty({1, 1, 0}, Nx.type(inputs["labels"]))
+          }
 
       box =
         cond do
@@ -212,7 +215,7 @@ defmodule Transmuter.Vision.MaskGeneration do
             %{"input_boxes" => Nx.slice(inputs["boxes"], [0, i, 0], [1, 1, 4])}
 
           true ->
-            %{"input_boxes" => {:empty, {1, 0, 4}}}
+            %{"input_boxes" => Ops.empty({1, 0, 4}, Nx.type(inputs["boxes"]))}
         end
 
       Map.merge(points, box)

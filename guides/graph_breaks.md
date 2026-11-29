@@ -147,7 +147,6 @@ Nx tensors hold only numbers. Transmuter keeps other ONNX values as Elixir terms
 | String tensor | `{:strings, shape, values}` where `values` is a flat list of binaries |
 | Sequence of tensors | `{:sequence, tensors}`. An eager run of `Transmuter.run/4` returns it as a list of tensors |
 | Empty optional | `:none` |
-| Tensor with a zero dimension | `{:empty, shape}` |
 
 A compiled function can only return `Nx.Tensor` values. To read a string or sequence output, use `Transmuter.run/4` without compilation.
 

@@ -27,7 +27,7 @@ The [coverage section of the README](../README.md) lists the tested models. `tes
 
 Transmuter supports these numeric Nx types: `f32`, `f64`, `f16`, `bf16`, `s8`, `s16`, `s32`, `s64`, `u8`, `u16`, `u32`, `u64`. It does not load the complex types of ONNX.
 
-Nx has no zero-size tensors. A tensor with a dimension of 0 is represented as `{:empty, shape}`. Operators that pass a zero-size tensor through (such as `Reshape`, `Transpose`, `MatMul`) propagate the empty shape without computing.
+A tensor with a dimension of 0 is an `Nx.BinaryBackend` tensor that stays on the host. Operators that pass a zero-size tensor through (such as `Reshape`, `Transpose`, `MatMul`) give a zero-size tensor of the output shape without computing.
 
 Non-tensor types have the following representations:
 

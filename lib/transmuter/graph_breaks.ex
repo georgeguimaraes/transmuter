@@ -936,7 +936,7 @@ defmodule Transmuter.GraphBreaks do
   defp output_names(plan = %{tail: nil}, _entry), do: plan.model.outputs
   defp output_names(_plan, entry), do: entry.out_names ++ Map.keys(entry.produced)
 
-  defp device_value?(%Nx.Tensor{}), do: true
+  defp device_value?(t = %Nx.Tensor{}), do: not Ops.empty?(t)
   defp device_value?({:sequence, elements}), do: Enum.all?(elements, &device_value?/1)
   defp device_value?(_value), do: false
 
@@ -1079,7 +1079,7 @@ defmodule Transmuter.GraphBreaks do
     Map.new(values, fn
       {name, {:sequence, elements}} ->
         {tensors, others} =
-          elements |> Enum.with_index() |> Enum.split_with(&is_struct(elem(&1, 0), Nx.Tensor))
+          elements |> Enum.with_index() |> Enum.split_with(&device_value?(elem(&1, 0)))
 
         {{:sequence, name, others}, tensors |> Enum.map(&elem(&1, 0)) |> List.to_tuple()}
 

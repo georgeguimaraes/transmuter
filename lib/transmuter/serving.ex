@@ -14,7 +14,7 @@ defmodule Transmuter.Serving do
   @behaviour Nx.Serving
 
   alias Transmuter.Audio.Featurizer, as: AudioFeaturizer
-  alias Transmuter.{Featurizer, Generation, Hub, Repo, Shared, Tokenizer}
+  alias Transmuter.{Featurizer, Generation, Hub, Ops, Repo, Shared, Tokenizer}
   alias Transmuter.Onnx.{AttributeProto, NodeProto}
   alias Transmuter.Ops.NN
 
@@ -1132,7 +1132,7 @@ defmodule Transmuter.Serving do
     }
 
     sizes = Nx.tensor([height, width], type: :s64, backend: Nx.BinaryBackend)
-    [resized] = NN.apply(node, [tensor, {:empty, {0}}, {:empty, {0}}, sizes])
+    [resized] = NN.apply(node, [tensor, Ops.empty({0}, :f32), Ops.empty({0}, :f32), sizes])
     resized
   end
 

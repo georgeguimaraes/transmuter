@@ -691,7 +691,6 @@ defmodule Transmuter do
   defp shape_type(t = %Nx.Tensor{}),
     do: %{shape: Tuple.to_list(Nx.shape(t)), type: Nx.Type.to_string(Nx.type(t))}
 
-  defp shape_type({:empty, shape}), do: %{shape: Tuple.to_list(shape), type: nil}
   defp shape_type({:strings, shape, _values}), do: %{shape: Tuple.to_list(shape), type: "string"}
   defp shape_type(_value), do: nil
 
@@ -747,11 +746,13 @@ defmodule Transmuter do
   end
 
   # Nx makes a scalar literal a :constant with the number. Its metadata keeps the host value
-  # for Ops.known!/2.
+  # for Ops.known!/2. A zero-size value stays on the host (see Transmuter.Ops).
   defp literal(value = %Nx.Tensor{data: %Nx.BinaryBackend{}, shape: {}}),
     do: value |> Expr.tensor() |> Expr.metadata(%{transmuter_value: value})
 
-  defp literal(value = %Nx.Tensor{data: %Nx.BinaryBackend{}}), do: Expr.tensor(value)
+  defp literal(value = %Nx.Tensor{data: %Nx.BinaryBackend{}}),
+    do: if(Ops.empty?(value), do: value, else: Expr.tensor(value))
+
   defp literal(value), do: value
 
   defp input!(_env, "", _node), do: nil
@@ -836,7 +837,10 @@ defmodule Transmuter do
     literals =
       Enum.map(
         inputs,
-        &if(is_struct(&1, Nx.Tensor) and Nx.rank(&1) > 0, do: Expr.tensor(&1), else: &1)
+        &if(is_struct(&1, Nx.Tensor) and Nx.rank(&1) > 0 and not Ops.empty?(&1),
+          do: Expr.tensor(&1),
+          else: &1
+        )
       )
 
     Ops.apply(node, literals, ctx.opset)
@@ -1287,16 +1291,17 @@ defmodule Transmuter do
 
   defp large_constant(_node), do: nil
 
-  defp static_initializer?({:empty, _shape}, _trainable), do: true
   defp static_initializer?({:strings, _shape, _values}, _trainable), do: true
 
   defp static_initializer?(t, trainable) do
     {shape, type} = DeferredTensor.shape_type(t)
     size = Tuple.product(shape)
 
-    if Nx.Type.integer?(type),
-      do: size <= @static_int_max_size,
-      else: not trainable and size <= @static_max_size
+    cond do
+      size == 0 -> true
+      Nx.Type.integer?(type) -> size <= @static_int_max_size
+      true -> not trainable and size <= @static_max_size
+    end
   end
 
   @doc false
