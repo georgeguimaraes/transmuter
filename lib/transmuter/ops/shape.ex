@@ -132,23 +132,7 @@ defmodule Transmuter.Ops.Shape do
     axis = normalize_axis(attr(node, "axis", 0), Nx.rank(data))
     indices = wrap_negative(indices, Nx.axis_size(data, axis))
 
-    # EMLX 0.5 scatters gradients to the wrong place when the gathered axis is not 0,
-    # so other axes move to the front, gather there and move back.
-    if axis == 0 do
-      Nx.take(data, indices, axis: 0)
-    else
-      rank = Nx.rank(data)
-      front = [axis | Enum.to_list(0..(rank - 1)) -- [axis]]
-      gathered = data |> Nx.transpose(axes: front) |> Nx.take(indices, axis: 0)
-      index_rank = Nx.rank(indices)
-
-      back =
-        Enum.to_list(index_rank..(index_rank + axis - 1)//1) ++
-          Enum.to_list(0..(index_rank - 1)//1) ++
-          Enum.to_list((index_rank + axis)..(Nx.rank(gathered) - 1)//1)
-
-      Nx.transpose(gathered, axes: back)
-    end
+    Nx.take(data, indices, axis: axis)
   end
 
   defp op(node = %{op_type: "Concat"}, inputs), do: concatenate(inputs, attr(node, "axis"))
