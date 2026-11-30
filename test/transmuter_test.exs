@@ -167,14 +167,14 @@ defmodule TransmuterTest do
   def graph_break(_event, _measurements, _metadata, pid),
     do: if(self() == pid, do: send(pid, :graph_break))
 
-  # The BERT pooler gathers the first token on axis 1, so the gradient scatters on axis 1.
-  # Autodiff must match central finite differences.
+  # The BERT pooler gathers the first token on axis 1, a path whose gradient EMLX 0.6
+  # scatters to the wrong place. Autodiff must match central finite differences.
   @tag :hub
   test "computes gradients that match finite differences" do
     model = load("Xenova/ms-marco-MiniLM-L-6-v2", "onnx/model.onnx", trainable: true)
     params = model.params
 
-    # Two sequences, because with a batch of 1 a gradient on the wrong row lands correctly.
+    # Two sequences: with a batch of 1 the misplaced gradient happens to land correctly.
     ids =
       Nx.tensor(
         [
