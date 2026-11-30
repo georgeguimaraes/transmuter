@@ -532,11 +532,8 @@ defmodule Transmuter.Ops.Shape do
   # Updates to one position apply in order. A reduction other than add reads the value
   # that the updates before it left, so with known indices each round applies the next
   # update of every position.
-  defp update(data, coords, updates, "none", opts),
-    do: Nx.indexed_put(data, coords, updates, opts)
-
-  defp update(data, coords, updates, "add", opts),
-    do: Nx.indexed_add(data, coords, updates, opts)
+  defp update(data, coords, updates, "none", opts), do: put(data, coords, updates, opts)
+  defp update(data, coords, updates, "add", opts), do: indexed_add(data, coords, updates, opts)
 
   defp update(data, coords, updates, reduction, opts) do
     combine =
@@ -561,8 +558,57 @@ defmodule Transmuter.Ops.Shape do
       updated = static_tensor(updated, :s64)
       at = Nx.take(coords, updated, axis: 0)
       new = combine.(Nx.gather(acc, at, opts), Nx.take(updates, updated, axis: 0))
-      Nx.indexed_put(acc, at, new, opts)
+      put(acc, at, new, opts)
     end)
+  end
+
+  # EMLX 0.6 (MLX 0.32.4) does not scatter 64-bit integers on the GPU: "GPU scatter does not
+  # yet support int64". A 64-bit add scatters the four
+  # 16-bit limbs of the updates as 32-bit sums and adds them back, which is exact while
+  # fewer than 2^15 updates go to one position.
+  defp indexed_add(data, coords, updates, opts) do
+    case Nx.type(data) do
+      {kind, 64} when kind in [:s, :u] ->
+        zeros = Nx.broadcast(Nx.tensor(0, type: :s32), Nx.shape(data))
+
+        for k <- 0..3, reduce: data do
+          acc ->
+            limb = updates |> Nx.right_shift(16 * k) |> Nx.bitwise_and(0xFFFF) |> Nx.as_type(:s32)
+            sums = zeros |> Nx.indexed_add(coords, limb, opts) |> Nx.as_type(Nx.type(data))
+            Nx.add(acc, Nx.left_shift(sums, 16 * k))
+        end
+
+      _type ->
+        Nx.indexed_add(data, coords, updates, opts)
+    end
+  end
+
+  # EMLX 0.6 does not scatter 64-bit integers on the GPU. For them, the scatter writes the
+  # number of each update into a map of 32-bit integers, and a gather takes the values. The
+  # indices address the leading axes of data, all of them without :axes.
+  defp put(data, indices, updates, opts) do
+    case Nx.type(data) do
+      {kind, 64} when kind in [:s, :u] ->
+        {outer, _inner} =
+          data |> Nx.shape() |> Tuple.to_list() |> Enum.split(Nx.axis_size(indices, 1))
+
+        count = Nx.axis_size(indices, 0)
+
+        source =
+          Nx.tensor(-1, type: :s32)
+          |> Nx.broadcast(List.to_tuple(outer))
+          |> Nx.indexed_put(indices, Nx.iota({count}, type: :s32), opts)
+
+        written =
+          source
+          |> Nx.greater_equal(0)
+          |> Nx.broadcast(Nx.shape(data), axes: Enum.to_list(0..(length(outer) - 1)))
+
+        Nx.select(written, Nx.take(updates, Nx.max(source, 0), axis: 0), data)
+
+      _type ->
+        Nx.indexed_put(data, indices, updates, opts)
+    end
   end
 
   @doc false
