@@ -7,32 +7,35 @@ defmodule Transmuter.ServingTest do
   # short call of one serving waits for the long calls of another.
   needs(:emlx)
 
-  test "each serving process runs its batches on a command queue of its own" do
+  test "each serving process runs its batches on a command queue of its own, and its callers read the results" do
     test = self()
     {EMLX.Backend, [device: device]} = backend()
 
-    serving =
-      Nx.Serving.new(
-        Transmuter.Serving,
-        fn _defn_options ->
-          fn batch ->
-            sum = [1.0] |> Nx.tensor(backend: backend()) |> Nx.add(1) |> Nx.to_flat_list()
-            send(test, {:batch, Process.get(:emlx_command_queue), sum})
-            Nx.Defn.jit_apply(& &1, [batch], compiler: Nx.Defn.Evaluator)
-          end
-        end,
-        compiler_opts()
-      )
+    # The model adds 1 on the device, and its output stays a lazy MLX array of the queue of
+    # the serving.
+    task = %{
+      validate: &{:ok, &1},
+      preprocess: &%{"x" => Nx.tensor([&1 * 1.0])},
+      init: fn _defn_options ->
+        fn inputs ->
+          send(test, {:queue, Process.get(:emlx_command_queue)})
+          %{"y" => inputs["x"] |> Nx.backend_transfer(backend()) |> Nx.add(1)}
+        end
+      end,
+      postprocess: & &1["y"]
+    }
+
+    serving = Transmuter.Serving.each(task, defn_options: compiler_opts())
 
     for name <- [ServingA, ServingB],
         do: start_supervised!({Nx.Serving, serving: serving, name: name}, id: name)
 
-    batch = Nx.Batch.stack([Nx.tensor([1])])
-
     queues =
-      for name <- [ServingA, ServingA, ServingB] do
-        Nx.Serving.batched_run(name, batch)
-        assert_receive {:batch, {queue, ^device}, [2.0]}
+      for {name, input} <- [{ServingA, 1}, {ServingA, 2}, {ServingB, 3}] do
+        # The caller has no queue, so it reads the result on the default worker of EMLX.
+        result = Nx.Serving.batched_run(name, input)
+        assert Nx.to_number(Nx.dot(result, result)) == (input + 1.0) ** 2
+        assert_receive {:queue, {queue, ^device}}
         queue
       end
 

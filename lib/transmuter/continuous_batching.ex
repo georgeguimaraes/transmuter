@@ -1335,7 +1335,14 @@ defmodule Transmuter.ContinuousBatching do
   defp start_preprocess(preprocess, waiting, running) do
     with true <- :queue.len(running) < System.schedulers_online(),
          {{:value, request}, waiting} <- :queue.out(waiting) do
-      task = Task.async(fn -> preprocess_input(preprocess, request.input) end)
+      queue = Serving.caller_queue()
+
+      task =
+        Task.async(fn ->
+          Serving.bind_queue(queue)
+          preprocess_input(preprocess, request.input)
+        end)
+
       start_preprocess(preprocess, waiting, :queue.in({request, task}, running))
     else
       _full_or_empty -> {waiting, running}

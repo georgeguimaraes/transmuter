@@ -2200,10 +2200,15 @@ defmodule Transmuter.Generation do
   defp run_items(ctx, field, items) do
     if System.schedulers_online() > 1 and items != [] do
       calls = record_calls(ctx, field, items)
+      # The compiles run on the queue of the caller, which runs the items.
+      queue = Serving.caller_queue()
 
       calls
       |> Task.async_stream(
-        fn {key, inputs, static} -> call_of(ctx, field, key).(inputs, static) end,
+        fn {key, inputs, static} ->
+          Serving.bind_queue(queue)
+          call_of(ctx, field, key).(inputs, static)
+        end,
         max_concurrency: System.schedulers_online(),
         ordered: false,
         timeout: :infinity

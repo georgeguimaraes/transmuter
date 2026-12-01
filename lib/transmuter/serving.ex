@@ -63,6 +63,12 @@ defmodule Transmuter.Serving do
   # Binds the entries of command_queue/1 to the calling process for its lifetime.
   def bind_queue(entries), do: Enum.each(entries, fn {key, value} -> Process.put(key, value) end)
 
+  @doc false
+  # The entries of the queue of the calling process, for the tasks that it starts for its
+  # work, so that they run on its queue.
+  def caller_queue,
+    do: for(key <- [:emlx_command_queue], value = Process.get(key), do: {key, value})
+
   @doc """
   The options that all text tasks take. See `Transmuter.Text`.
   """
@@ -397,7 +403,6 @@ defmodule Transmuter.Serving do
             inputs
             |> run.(size)
             |> fun.(inputs)
-            |> Nx.backend_transfer(Nx.BinaryBackend)
           end)
         end
       end,
@@ -486,7 +491,6 @@ defmodule Transmuter.Serving do
           batch_span(task[:source], batch, 1, fn ->
             Nx.Defn.jit_apply(& &1, [batch], compiler: Nx.Defn.Evaluator)
             |> run.()
-            |> Nx.backend_transfer(Nx.BinaryBackend)
           end)
         end
       end,
@@ -538,7 +542,7 @@ defmodule Transmuter.Serving do
       run_collect(type, fn ->
         Enum.zip_with(partitions, queues, fn options, queue ->
           bind_queue(queue)
-          {init.(options), queue}
+          {init.(Keyword.replace_lazy(options, :hooks, &host_hooks/1)), queue}
         end)
       end)
 
@@ -615,13 +619,22 @@ defmodule Transmuter.Serving do
   end
 
   # The batch event: the rows of the batch, and the batch size of the compiled model.
+  # The outputs of each batch go to the host here, in the span, so the duration of a batch
+  # includes the wait for the device (see host/1).
   defp batch_span(source, batch, batch_size, fun) do
     metadata = %{source: source, batch_key: batch.key}
 
     :telemetry.span([:transmuter, :serving, :batch], metadata, fn ->
-      {fun.(), %{batch_size: batch.size, padded_size: batch_size}, metadata}
+      {host(fun.()), %{batch_size: batch.size, padded_size: batch_size}, metadata}
     end)
   end
+
+  # The values that leave a serving: the outputs of its batches and the events of its hooks.
+  # They go to the callers, which run on other EMLX command queues or on other nodes, and a
+  # lazy EMLX tensor belongs to the stream of the queue that made it.
+  defp host(values), do: Nx.backend_transfer(values, Nx.BinaryBackend)
+
+  defp host_hooks(hooks), do: Map.new(hooks, fn {name, hook} -> {name, &hook.(host(&1))} end)
 
   # `:first_token_at` of a stream becomes the time from the start of the call to its first token.
   defp request_stop(source, start, stream?, measurements) do
