@@ -4,8 +4,9 @@ defmodule Transmuter.HangWatchdog do
   EMLX worker.
 
   test_helper.exs starts the watchdog when the environment variable HANG_DIR is set, and the
-  EMLX job of CI sets it. The watchdog looks at all processes every 10 s. A process that stays
-  in `EMLX.await_worker/4` with no new work for 45 s is stuck. For the first stuck process, the
+  EMLX job of CI sets it. The watchdog looks at all processes every 2 s. A process that stays
+  in `EMLX.await_worker/4` with no new work for 20 s is stuck. A test times out after 60 s, so
+  the watchdog records a call that blocks at any time in the test, before ExUnit kills it. For the first stuck process, the
   watchdog writes two files to HANG_DIR, and then stops:
 
     * report.txt: the stack and the command queue of each stuck process, the result of a
@@ -18,8 +19,8 @@ defmodule Transmuter.HangWatchdog do
   The watchdog does not stop the tests. The stuck test fails with its own timeout.
   """
 
-  @tick 10_000
-  @threshold 45_000
+  @tick 2_000
+  @threshold 20_000
 
   def start(dir) do
     File.mkdir_p!(dir)
