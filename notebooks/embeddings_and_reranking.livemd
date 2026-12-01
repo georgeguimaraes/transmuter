@@ -1,22 +1,19 @@
 # Search with embeddings and reranking
 
 ```elixir
-# Choose :emlx on Apple silicon, or :exla on Linux.
+# Choose :emlx on Apple silicon, or :exla on Linux. EXLA 1.1 compiles only with clang, so
+# start Livebook with CC=clang and CXX=clang++ for :exla.
 backend = :emlx
 
 {backend_dep, backend_opts} =
   case backend do
-    :emlx -> {{:emlx, "~> 0.5"}, [backend: EMLX.Backend, defn_options: [compiler: EMLX]]}
-    :exla -> {{:exla, "~> 1.0"}, [backend: EXLA.Backend, defn_options: [compiler: EXLA]]}
+    :emlx -> {{:emlx, "~> 0.6"}, [backend: EMLX.Backend, defn_options: [compiler: EMLX]]}
+    :exla -> {{:exla, "~> 1.1"}, [backend: EXLA.Backend, defn_options: [compiler: EXLA]]}
   end
 
 Mix.install([
-  # The telemetry events of this notebook are not on Hex yet. When a Hex release after 2.0.0
-  # has them, change this line to {:transmuter, "~> 2.1"}.
-  {:transmuter, github: "georgeguimaraes/transmuter", ref: "a093615e0b1fea902c1ba2bf395df0e0e6aa5e8a"},
+  {:transmuter, "~> 3.0"},
   backend_dep,
-  # EMLX 0.5.0 and EXLA 1.0.0 do not compile with fine 0.2, which a new install takes.
-  {:fine, "~> 0.1.6", runtime: false},
   {:tokenizers, "~> 0.5"},
   {:kino, "~> 0.19"}
 ])
