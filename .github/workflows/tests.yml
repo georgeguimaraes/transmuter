@@ -30,6 +30,11 @@ jobs:
   exla:
     name: Tests / exla (${{ matrix.partition }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
+    # GCC does not compile the tsl/concurrency/future.h header of XLA 0.11, so EXLA builds with
+    # clang until an xla release has the fix of elixir-nx/xla#136.
+    env:
+      CC: clang
+      CXX: clang++
     strategy:
       fail-fast: false
       matrix:
