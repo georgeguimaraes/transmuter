@@ -90,7 +90,7 @@ defmodule Transmuter.ContinuousBatching do
 
   A request with images needs the features of its images before it joins, and for Qwen2-VL, Qwen2.5-VL and Qwen3-VL the 3-D positions of its prompt. A worker process of the server prepares one request at a time, in the order of the requests, and then puts the request in the queue. The processor of the images and the tokenizer of the chat run in a task as soon as a request comes, for up to one request for each scheduler at a time, and the worker then runs the vision encoder on the images. So the steps of the running rows do not wait for the encoder, the caller does no work on the device, and the encoder holds the device memory of one request. The processor of the next requests runs while the worker encodes: for SmolVLM-256M on an RTX 3060, the processor takes about 165 ms for each image and the q4 encoder about 476 ms. The fp16 encoder, with `variant: %{"vision_encoder" => :fp16}`, is about 1.8 times faster on CUDA than the q4 default. The processor and the encoder compile one time, in the worker. A request waits in the worker for the requests before it, also a request without images. The queue limit counts the requests in the worker. An error of the processor or of the encoder goes to the caller of the request (see "Failures").
 
-  The encoder and the steps run on the same device. On CUDA, EXLA runs the calls of the two processes side by side: for SmolVLM-256M on an RTX 3060, a decode step takes about 7 ms alone and at most about 16 ms while the worker encodes. On EMLX, both processes use the one GPU stream of EMLX, so a step waits for the encoder call that runs. So the worker runs the encoder in calls of one tile or one image, and on EMLX each call ends before the next starts. While a request with images is prepared, the time between two tokens of a running row can reach one encoder call. For SmolVLM-256M on the GPU of a Mac, a decode step takes about 7 ms alone and about 70 ms while the worker encodes in calls of one tile, against 863 ms with one call for the 13 tiles of an image, and the encoder takes about 1 s for each image. An encoder that takes the patches of an image in one call, such as that of Qwen2-VL, keeps the device for one image.
+  The encoder and the steps run on the same device. On CUDA, EXLA runs the calls of the two processes side by side: for SmolVLM-256M on an RTX 3060, a decode step takes about 7 ms alone and at most about 16 ms while the worker encodes. On EMLX, the server and the worker each run on an `EMLX.CommandQueue` of their own, so the GPU also runs the calls of the two processes side by side. The worker runs the encoder in calls of one tile or one image. For SmolVLM-256M on the GPU of a Mac (M2 Pro) at 0.42 requests per second, a decode step takes about 14 ms alone, and while the worker encodes it takes 31 ms at p50 and 58 ms at p99. When the two processes shared one queue, these times were 101 ms and 153 ms, and a gap between two chunks of text reached 961 ms. The encoder then takes longer: 1.7 s for each request at p50, against 1.4 s with one queue.
 
   A request of an encoder-decoder model, such as Marian with `Transmuter.Text.TextToText` or Florence-2 with `Transmuter.Vision.ImageToText`, needs the outputs of its encoder in the same way. The worker runs the encoder on the input of the request alone, and the request joins with these outputs. The group keeps the outputs of each row, and a request with more rows of the encoder than the group grows the outputs of all rows (see "Merged decoders" in `Transmuter.Generation`). When no row runs, the next request starts a new group, so it takes only the rows of its own outputs.
 
@@ -580,6 +580,9 @@ defmodule Transmuter.ContinuousBatching do
   @impl true
   def init(state) do
     Process.flag(:trap_exit, true)
+    # The server and the worker each run on a command queue of their own, so the steps do
+    # not wait for the encoder calls of the worker on EMLX (see "Encoders and images").
+    Serving.bind_queue(Serving.command_queue(state.defn_options))
     server = self()
     %{preprocess: preprocess, prepare: prepare, example: example} = state.task
     compile_steps? = state.compile_steps
@@ -591,6 +594,7 @@ defmodule Transmuter.ContinuousBatching do
     # the start.
     worker =
       spawn_link(fn ->
+        Serving.bind_queue(Serving.command_queue(defn_options))
         task = {preprocess, prepare.(defn_options)}
 
         # The features and the encoder outputs of the example show the shapes of those of a

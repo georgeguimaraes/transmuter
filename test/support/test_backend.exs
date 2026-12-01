@@ -63,9 +63,9 @@ defmodule Transmuter.TestBackend do
   end
 
   # Tags the next test with a need of the test machine, and skips it when the machine does
-  # not have it (see unmet/1). The tag is the need: :exla, :ffmpeg or device_memory: gigabytes.
-  # A skip and not an exclude filter, because a test that --only selects by name runs
-  # whatever the exclude filters say.
+  # not have it (see unmet/1). The tag is the need: :exla, :emlx, :ffmpeg or
+  # device_memory: gigabytes. A skip and not an exclude filter, because a test that --only
+  # selects by name runs whatever the exclude filters say.
   defmacro needs(need) do
     quote do
       @tag unquote(need)
@@ -90,6 +90,10 @@ defmodule Transmuter.TestBackend do
   # The reason to skip a test with a need that the test machine does not have, or nil.
   def unmet(:exla) do
     if compiler() != EXLA, do: "needs the EXLA compiler, the tests run on #{inspect(compiler())}"
+  end
+
+  def unmet(:emlx) do
+    if compiler() != EMLX, do: "needs the EMLX compiler, the tests run on #{inspect(compiler())}"
   end
 
   # The tests that read audio files need ffmpeg, which CI does not install.

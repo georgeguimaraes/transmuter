@@ -8,10 +8,14 @@ defmodule Transmuter.Serving do
 
   `generation/4` builds the servings that generate tokens with `Transmuter.Generation`. The rows of a batch generate together in one loop. With `stream: true`, the loop sends each new token to the client through the `:token` hook of `Nx.Serving.streaming/2`, and the client decodes the text.
 
+  On EMLX, each partition of a started serving runs its batches on an `EMLX.CommandQueue` of its own, so the GPU runs the calls of two servings side by side, as it does for the calls of a `Transmuter.ContinuousBatching` server. `Nx.Serving.run/2` runs in the caller, with the queue of the caller.
+
   A serving without `stream: true` gives the outputs of its batches to Nx.Serving, which joins the outputs of the batches of a call. So a caller on another node gets the result of a local call (see the distributed nodes guide). The outputs of two batches can be joined only when they have the same shapes after the batch axis. Generation pads the tokens of each row to one width for each serving. A serving whose outputs of two batches can have different shapes, such as `each/2`, takes no more inputs in a call than its batch size (see `batch_limit!/2`).
   """
 
   @behaviour Nx.Serving
+
+  @compile {:no_warn_undefined, [EMLX, EMLX.CommandQueue]}
 
   alias Transmuter.Audio.Featurizer, as: AudioFeaturizer
   alias Transmuter.{Featurizer, Generation, Hub, Ops, Repo, Shared, Tokenizer}
@@ -36,6 +40,28 @@ defmodule Transmuter.Serving do
   # The heap sizes of a process that runs generation steps.
   def generation_flags,
     do: [min_heap_size: @generation_heap_size, min_bin_vheap_size: @generation_bin_vheap_size]
+
+  @doc false
+  # The process dictionary entries that bind a new EMLX command queue to a process, on the
+  # device of the EMLX compiler of `defn_options`, or [] for another compiler. EMLX runs the
+  # calls of all processes without a queue on one worker thread, one after the other, so a
+  # short call of one serving waits for the long calls of another. A queue is an OS thread
+  # with an MLX stream of its own, and the GPU runs the calls of two queues side by side, as
+  # EXLA runs the calls of two processes. The entries keep the queue alive.
+  def command_queue(defn_options) do
+    options = Keyword.merge(Nx.Defn.default_options(), defn_options)
+
+    if options[:compiler] == EMLX do
+      queue = EMLX.CommandQueue.new!(Keyword.get(options, :device, EMLX.default_device()))
+      [emlx_command_queue: {queue.ref, queue.device}]
+    else
+      []
+    end
+  end
+
+  @doc false
+  # Binds the entries of command_queue/1 to the calling process for its lifetime.
+  def bind_queue(entries), do: Enum.each(entries, fn {key, value} -> Process.put(key, value) end)
 
   @doc """
   The options that all text tasks take. See `Transmuter.Text`.
@@ -505,7 +531,16 @@ defmodule Transmuter.Serving do
   @doc false
   @impl Nx.Serving
   def init(type, init, partitions) do
-    funs = run_collect(type, fn -> Enum.map(partitions, init) end)
+    queues = for options <- partitions, do: partition_queue(type, options)
+
+    # The partition compiles on its queue, which then runs its batches.
+    funs =
+      run_collect(type, fn ->
+        Enum.zip_with(partitions, queues, fn options, queue ->
+          bind_queue(queue)
+          {init.(options), queue}
+        end)
+      end)
 
     case type do
       :inline ->
@@ -518,12 +553,20 @@ defmodule Transmuter.Serving do
     end
   end
 
+  # Each partition of a serving process gets a command queue of its own. Nx.Serving.run/2
+  # runs in the caller, which keeps its own binding.
+  defp partition_queue(:process, defn_options), do: command_queue(defn_options)
+  defp partition_queue(:inline, _defn_options), do: []
+
   @doc false
   @impl Nx.Serving
   def handle_batch(batch, partition, funs) do
     execute = fn ->
+      {run, queue} = Enum.at(funs.(), partition)
+      bind_queue(queue)
+
       try do
-        run_collect(:inline, fn -> {Enum.at(funs.(), partition).(batch), :server_info} end)
+        run_collect(:inline, fn -> {run.(batch), :server_info} end)
       catch
         kind, reason ->
           end_run()

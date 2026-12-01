@@ -44,6 +44,15 @@ Many exports write RMSNorm, LayerNorm and the attention core as separate operato
 - all-MiniLM-L6-v2 embeds 128 tokens in 2.34 ms instead of 2.57 ms, and a batch of 8 in 9.15 ms instead of 10.0 ms.
 - bert-base-uncased embeds 128 tokens in 10.5 ms instead of 11.5 ms, and a batch of 8 in 58.4 ms instead of 64.2 ms.
 
+EMLX runs the calls of all processes without an `EMLX.CommandQueue` on one worker thread, one after the other. So a started serving (see `Transmuter.Serving`) and a `Transmuter.ContinuousBatching` server each run on a queue of their own, on the device of their EMLX compiler. The GPU then runs their calls side by side. On an M2 Pro, a ContinuousBatching server of SmolLM2-360M q4 with 8 busy rows makes 353 tokens/s. A started bge-small-en-v1.5 serving gets one embedding call each 50 ms at the same time:
+
+| | p50 | p95 | tokens/s |
+|---|---|---|---|
+| One worker for both | 33.0 ms | 44.0 ms | 328 |
+| A queue for each | 8.1 ms | 10.1 ms | 352 |
+
+When the GPU has no other work, an embedding call takes 4.7 ms.
+
 ### 4-bit and 8-bit weights on the EMLX CPU and on other backends
 
 On the GPU, `Transmuter.EMLX` keeps the `MatMulNBits` weights packed, and `mx::quantized_matmul` reads them. On the CPU (`device: :cpu`), MLX runs `mx::quantized_matmul` on one thread. So on the CPU, `Transmuter.EMLX` dequantizes these weights once, when the model loads, and each matmul runs in the BLAS of the CPU (OpenBLAS on Linux, Accelerate on macOS) on all cores.
