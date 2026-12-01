@@ -213,12 +213,15 @@ jobs:
         run: .github/fetch-release-files.sh
       # The EMLX worker sometimes blocks, and a test then times out. HANG_DIR starts
       # Transmuter.HangWatchdog, which writes the state of the stuck call there.
+      # The tests share one GPU worker, and the GPU of the runner is virtual and slow. A short
+      # test can wait more than 60 s for the work of a long test, so the tests get 180 s. A
+      # blocked call shows in the watchdog after 20 s.
       - name: Run tests
         env:
           TRANSMUTER_TEST_BACKEND: emlx
           TRANSMUTER_TEST_DEVICE: gpu
           HANG_DIR: ${{ runner.temp }}/emlx-hang
-        run: mix test --exclude large_model --exclude hub --include smoke
+        run: mix test --exclude large_model --exclude hub --include smoke --timeout 180000
       - name: Upload the state of a stuck EMLX call
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
