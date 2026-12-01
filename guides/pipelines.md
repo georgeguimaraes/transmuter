@@ -9,7 +9,7 @@ The servings need the `tokenizers` package:
 ```elixir
 def deps do
   [
-    {:transmuter, "~> 2.0"},
+    {:transmuter, "~> 3.0"},
     {:emlx, "~> 0.6"},
     {:tokenizers, "~> 0.5"}
   ]

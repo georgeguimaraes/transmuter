@@ -8,7 +8,7 @@ A model node runs the models. It has EMLX or EXLA in its dependencies and a devi
 
 ```elixir
 # mix.exs
-{:transmuter, "~> 2.0"},
+{:transmuter, "~> 3.0"},
 {:emlx, "~> 0.6"},
 {:tokenizers, "~> 0.5"}
 
@@ -20,7 +20,7 @@ A caller node calls the models. It has Transmuter without the optional dependenc
 
 ```elixir
 # mix.exs
-{:transmuter, "~> 2.0"}
+{:transmuter, "~> 3.0"}
 ```
 
 All nodes must have the same versions of Nx and Transmuter. A caller node starts a process on the model node through a function of Transmuter, and the arguments of this function can change between versions. So a node cannot call a model on a node with another version of Transmuter. Upgrade all nodes of a cluster together, not one node at a time.

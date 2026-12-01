@@ -13,7 +13,7 @@ For Apple silicon, use EMLX:
 ```elixir
 def deps do
   [
-    {:transmuter, "~> 2.0"},
+    {:transmuter, "~> 3.0"},
     {:emlx, "~> 0.6"}
   ]
 end
@@ -24,7 +24,7 @@ For NVIDIA GPUs, use EXLA:
 ```elixir
 def deps do
   [
-    {:transmuter, "~> 2.0"},
+    {:transmuter, "~> 3.0"},
     {:exla, "~> 1.1"}
   ]
 end

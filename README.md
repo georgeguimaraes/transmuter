@@ -113,14 +113,14 @@ Transmuter runs the graph that is in the file, and nothing more. The graph of al
 ```elixir
 def deps do
   [
-    {:transmuter, "~> 2.0"},
+    {:transmuter, "~> 3.0"},
     {:emlx, "~> 0.6"},
     {:tokenizers, "~> 0.5"}
   ]
 end
 ```
 
-Use EXLA instead of EMLX for CUDA. The `Transmuter.Text` servings need `tokenizers`. To read image files for the `Transmuter.Vision` servings, add `{:stb_image, "~> 1.0"}`. Chat templates need `{:otera, "~> 0.1"}`, which renders Jinja templates in pure Elixir.
+Use `{:exla, "~> 1.1"}` instead of EMLX for CUDA. Transmuter needs Nx 1.1, and EMLX 0.6 or EXLA 1.1. The `Transmuter.Text` servings need `tokenizers`. To read image files for the `Transmuter.Vision` servings, add `{:stb_image, "~> 1.0"}`. Chat templates need `{:otera, "~> 0.1"}`, which renders Jinja templates in pure Elixir.
 
 ### Set the MLX cache limit
 
