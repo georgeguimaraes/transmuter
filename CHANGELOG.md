@@ -1,5 +1,27 @@
 # Changelog
 
+## [3.1.0](https://github.com/georgeguimaraes/transmuter/compare/v3.0.0...v3.1.0) (2026-12-02)
+
+
+### Features
+
+* Run each serving and ContinuousBatching process on its own EMLX command queue ([c2ebafb](https://github.com/georgeguimaraes/transmuter/commit/c2ebafbbc4c30c0667f884e9202d991f43b3eddf))
+
+
+### Bug Fixes
+
+* Move serving outputs to the host at one boundary and compile on the caller queue ([880536c](https://github.com/georgeguimaraes/transmuter/commit/880536cf0889b64c8415973661febeb8da4b3113))
+
+
+### Documentation
+
+* Install Transmuter 3.0 from Hex in the notebooks ([f6d51ed](https://github.com/georgeguimaraes/transmuter/commit/f6d51ed4a18e14da95f594e824edbc58da29a8bc))
+
+
+### Continuous Integration
+
+* Publish with clang and allow a publish of an existing tag ([be0e959](https://github.com/georgeguimaraes/transmuter/commit/be0e959c1829cb6c8bd2c6d815d60afac7fb0e7f))
+
 ## [3.0.0](https://github.com/georgeguimaraes/transmuter/compare/v2.0.0...v3.0.0) (2026-12-01)
 
 
