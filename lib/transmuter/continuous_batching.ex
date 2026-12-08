@@ -770,14 +770,17 @@ defmodule Transmuter.ContinuousBatching do
     end
   end
 
-  # A step that does not fit the device fails in EXLA with a RuntimeError whose message has
-  # RESOURCE_EXHAUSTED or "Out of memory". No other field tells this error apart, so the match
-  # reads the text, and other errors pass.
+  # A step that does not fit the device fails in EXLA with one of two errors. From EXLA 1.2, a
+  # run can raise EXLA.OutOfMemoryError. Each other out-of-memory failure, such as that of a
+  # compile or of a run before EXLA 1.2, raises a RuntimeError whose message has
+  # RESOURCE_EXHAUSTED or "Out of memory", and only the text tells it apart.
+  # EXLA is optional, so out_of_memory?/1 matches the name of the module and not its struct,
+  # which does not exist before EXLA 1.2. Other errors pass.
   defp compile_steps(ctx, slots, inputs, prefixes, {live, limit}) do
     Generation.compile_steps(ctx, slots, inputs, prefixes: prefixes)
   rescue
-    error in RuntimeError ->
-      if error.message =~ ~r/RESOURCE_EXHAUSTED|Out of memory/ do
+    error ->
+      if out_of_memory?(error) do
         error = Generation.memory_error(ctx, slots, live, limit, ctx.max_capacity)
 
         reraise ArgumentError,
@@ -788,6 +791,12 @@ defmodule Transmuter.ContinuousBatching do
         reraise error, __STACKTRACE__
       end
   end
+
+  defp out_of_memory?(%RuntimeError{message: message}),
+    do: message =~ ~r/RESOURCE_EXHAUSTED|Out of memory/
+
+  defp out_of_memory?(%{__struct__: EXLA.OutOfMemoryError}), do: true
+  defp out_of_memory?(_error), do: false
 
   # The bytes in use on the device of `backend` and the limit of its allocator, when the backend
   # reports one: EXLA in the :limit key of its memory statistics, for each device that has a
