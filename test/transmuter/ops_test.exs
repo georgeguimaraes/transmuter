@@ -433,7 +433,8 @@ defmodule Transmuter.OpsTest do
   # so a prompt of any width runs on one bias and the key lengths (on CUDA, the fused attention
   # of cuDNN). One new token has no bias, because the lengths hide the keys after it. One token
   # and prompts of 16, 64 and 512 tokens after pasts of mixed lengths give the attention of an
-  # explicit mask in f32 within the tolerance of an f16 core.
+  # explicit mask in f32 within the tolerance of an f16 core. The backend under test makes the
+  # random inputs, because Nx.Random on Nx.BinaryBackend took most of the time of the test.
   test "GroupQueryAttention prompts after pasts of mixed lengths give the attention of an explicit mask" do
     {heads, kv_heads, head_size, capacity} = {4, 2, 64, 640}
     int = &%Transmuter.Onnx.AttributeProto{name: &1, type: :INT, i: &2}
@@ -449,22 +450,30 @@ defmodule Transmuter.OpsTest do
     for s <- [1, 16, 64, 512] do
       lengths = Enum.map([0, 61, 128], &(&1 + s))
       b = length(lengths)
-      key = Nx.Random.key(s)
-      {q, key} = Nx.Random.normal(key, shape: {b, s, heads * head_size}, type: :f16)
-      {k, key} = Nx.Random.normal(key, shape: {b, s, kv_heads * head_size}, type: :f16)
-      {v, key} = Nx.Random.normal(key, shape: {b, s, kv_heads * head_size}, type: :f16)
-      {past_k, key} = Nx.Random.normal(key, shape: {b, kv_heads, capacity, head_size}, type: :f16)
 
-      {past_v, _key} =
-        Nx.Random.normal(key, shape: {b, kv_heads, capacity, head_size}, type: :f16)
+      random = fn key ->
+        {q, key} = Nx.Random.normal(key, shape: {b, s, heads * head_size}, type: :f16)
+        {k, key} = Nx.Random.normal(key, shape: {b, s, kv_heads * head_size}, type: :f16)
+        {v, key} = Nx.Random.normal(key, shape: {b, s, kv_heads * head_size}, type: :f16)
 
-      seqlens_k = Nx.tensor(Enum.map(lengths, &(&1 - 1)), type: :s32)
+        {past_k, key} =
+          Nx.Random.normal(key, shape: {b, kv_heads, capacity, head_size}, type: :f16)
+
+        {past_v, _key} =
+          Nx.Random.normal(key, shape: {b, kv_heads, capacity, head_size}, type: :f16)
+
+        {q, k, v, past_k, past_v}
+      end
+
+      key = Nx.backend_transfer(Nx.Random.key(s), @backend)
+      {q, k, v, past_k, past_v} = Nx.Defn.jit_apply(random, [key], @compiler)
+      seqlens_k = Nx.tensor(Enum.map(lengths, &(&1 - 1)), type: :s32, backend: @backend)
       total = Nx.tensor(capacity, type: :s32, backend: Nx.BinaryBackend)
 
       {y, present_k, present_v} =
         Nx.Defn.jit_apply(
           &List.to_tuple(Transformer.apply(node, [&1, &2, &3, &4, &5, &6, total], 21)),
-          Enum.map([q, k, v, past_k, past_v, seqlens_k], &Nx.backend_transfer(&1, @backend)),
+          [q, k, v, past_k, past_v, seqlens_k],
           @compiler
         )
 
@@ -509,7 +518,7 @@ defmodule Transmuter.OpsTest do
             |> Nx.reshape({b, kv_heads, 2, s, head_size})
             |> Nx.transpose(axes: [0, 3, 1, 2, 4])
           end,
-          [Nx.backend_transfer(q, @backend), present_k, present_v],
+          [q, present_k, present_v],
           @compiler
         )
 
