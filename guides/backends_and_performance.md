@@ -59,7 +59,7 @@ On the GPU, `Transmuter.EMLX` keeps the `MatMulNBits` weights packed, and `mx::q
 
 Every other backend, such as EXLA on the CPU or on CUDA, does the same: a model loaded with a `:backend` dequantizes each `MatMulNBits` weight once, on the device, when the model loads. The weight becomes an `{N, K}` float tensor in the `:compute_type` of the load, or else in the type of the scales (f32 in a q4 export, f16 in a q4f16 export), with the math of the graph, so the outputs are the same as the dequantize in the graph. A model loaded without a backend dequantizes the weights in the graph on each call. See the EXLA section below for the memory and the speed of both.
 
-The float weights take the memory of an fp32 export: 8 times the memory of the 4-bit weights, about 4 bytes per weight. The 106M `MatMulNBits` weights of SmolLM2 135M take about 425 MB instead of about 66 MB. The 85M weights of the SmolVLM 256M vision encoder take about 340 MB instead of about 53 MB. A 4B q4 model needs about 16 GB. With `compute_type: :f16` or `:bf16`, these weights and the other f32 params take 2 bytes per weight, the memory of an fp16 export: on EXLA CUDA, Qwen3-1.7B q4 takes 3.45 GB instead of 6.9 GB, and Phi-4-mini q4 takes 8.05 GB. A q4 export thus saves only download size on these backends. When memory is the limit, use the q8 export (`model_quantized.onnx`). Its `MatMulInteger` weights stay 8-bit integers.
+The float weights take the memory of an fp32 export: 8 times the memory of the 4-bit weights, about 4 bytes per weight. The 106M `MatMulNBits` weights of SmolLM2 135M take about 425 MB instead of about 66 MB. The 85M weights of the SmolVLM 256M vision encoder take about 340 MB instead of about 53 MB. A 4B q4 model needs about 16 GB. With `compute_type: :f16` or `:bf16`, these weights and the other f32 params take 2 bytes per weight, the memory of an fp16 export: on EXLA CUDA, Qwen3-1.7B q4 takes 3.45 GB instead of 6.9 GB. Phi-4-mini q4 then takes 8.05 GB. A q4 export thus saves only download size on these backends. When memory is the limit, use the q8 export (`model_quantized.onnx`). Its `MatMulInteger` weights stay 8-bit integers.
 
 On a Linux runner with 4 vCPUs and OpenBLAS (packed weights against float weights):
 
@@ -186,7 +186,7 @@ EMLX maintains two caches of its own that grow with new shapes.
 
 ### Freed-buffer cache
 
-MLX keeps freed buffers in a reuse cache. When the shapes change from call to call, such as image sizes, audio lengths or batch sizes, this cache can grow until it uses almost all of the memory. Set a limit with `EMLX.set_cache_limit/1`:
+MLX keeps freed buffers in a reuse cache. The shapes can change from call to call, such as image sizes, audio lengths or batch sizes. Then this cache can grow until it uses almost all of the memory. Set a limit with `EMLX.set_cache_limit/1`:
 
 ```elixir
 EMLX.set_cache_limit(1_000_000_000)  # 1 GB

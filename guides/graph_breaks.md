@@ -118,7 +118,7 @@ The `[:transmuter, :segment, :compile, :stop]` event also gives the reason of ea
 
 ## Eager execution
 
-`Transmuter.run/4` runs the model without compilation. Call it directly when you do not need compiled speed, when you need to read intermediate values, or when your graph has outputs that are not tensors, such as strings or sequences (see [Data types](supported_operators.md#data-types)):
+`Transmuter.run/4` runs the model without compilation. Call it directly when you do not need compiled speed, when you need to read intermediate values, or when your graph has string or sequence outputs (see [Data types](supported_operators.md#data-types)):
 
 ```elixir
 outputs = Transmuter.run(model, model.params, inputs)
