@@ -115,6 +115,26 @@ A model loaded with `backend: {EXLA.Backend, client: :cuda}` dequantizes its `Ma
 
 The load takes 4.6 s instead of 2.0 s, and the peak allocation of EXLA during the load is 7.7 GB.
 
+#### Host memory on CUDA
+
+On CUDA, each compiled function that stays alive keeps about 19 MiB of host memory in XLA and in the CUDA driver. No option of XLA frees most of this memory. A `Transmuter.ContinuousBatching` server with `compile_steps: true` keeps one compiled function for each shape of step (see "Compiles" in `Transmuter.ContinuousBatching`), so its host memory grows with the number of shapes. Also, glibc keeps the memory that the compiles free in many arenas, so the RSS grows more than the live memory. Two settings decrease the RSS:
+
+- `--xla_gpu_enable_command_buffer=` in `XLA_FLAGS` stops the CUDA graphs of XLA. In a short test, the decode speed did not change.
+- `MALLOC_ARENA_MAX=2` limits the number of glibc arenas. The compiles take 24% to 49% more time.
+
+```bash
+MALLOC_ARENA_MAX=2 NVIDIA_TF32_OVERRIDE=0 XLA_FLAGS="--xla_gpu_enable_triton_gemm=false --xla_backend_extra_options=-nvptx-prec-divf32=2 --xla_gpu_enable_command_buffer="
+```
+
+The table shows the RSS after `compile_steps: true` for SmolLM2-135M with 2 slots, on an RTX 3060 with EXLA 1.1.0. Each value is from one run. Three runs with the default settings at a capacity of 1024 rows gave 4990 MiB to 5195 MiB.
+
+| Setting | Capacity 1024 (132 compiles): RSS, compile time | Capacity 4096 (252 compiles): RSS, compile time |
+| --- | --- | --- |
+| Default | 5195 MiB, 52.9 s | 7339 MiB, 83.2 s |
+| `--xla_gpu_enable_command_buffer=` | 4736 MiB, 42.4 s | not measured |
+| `MALLOC_ARENA_MAX=2` | 3568 MiB, 65.4 s | 5220 MiB, 123.9 s |
+| Both | 3222 MiB, 65.7 s | 4818 MiB, 120.9 s |
+
 ### Nx.BinaryBackend (CPU, no compilation)
 
 `Nx.BinaryBackend` runs computations in Elixir on the CPU. It has no compilation step. Use it for testing and for models that are too small to benefit from a GPU.
