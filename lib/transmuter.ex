@@ -406,7 +406,7 @@ defmodule Transmuter do
 
   When the graph has operators that require a value to decide a shape (such as
   `Range`, `NonZero`, or `If`), `compile/3` creates graph breaks. Each segment
-  between breaks is compiled separately. See [Compiling and Graph Breaks](guides/graph_breaks.md).
+  between breaks is compiled separately. See [Compiling and graph breaks](guides/graph_breaks.md).
 
   `compile/3` compiles only the segment before the first break, because the shapes after a
   break come from the values of a call. The later segments compile at the first call, for

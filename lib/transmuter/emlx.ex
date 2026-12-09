@@ -11,7 +11,7 @@ if Code.ensure_loaded?(EMLX.Quantization) do
     On the CPU (`device: :cpu`), MLX runs `mx::quantized_matmul` on one thread.
     So the weights are dequantized once, when the model loads, and the matmul
     runs in the BLAS of the CPU on all cores. The weights then take the memory
-    of float weights. See the guide "Backends and Performance".
+    of float weights. See the guide "Backends and performance".
 
         model = Transmuter.load!({:hf, "onnx-community/Qwen3-0.6B-ONNX", "onnx/model_q4.onnx"}, backend: EMLX.Backend)
 

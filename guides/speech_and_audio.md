@@ -102,7 +102,7 @@ The serving does the steps of `return_timestamps=True` in transformers:
 3. When the tokens of a window end with two timestamps, the last segment is not complete. The serving removes the tokens after these timestamps. It then transcribes the window again from the last timestamp, as the `generate` function of transformers does.
 4. The merge ignores the timestamps in the context of each window. A timestamp ends a chunk only outside the contexts.
 
-The timestamps have steps of 0.02 s. On 62.5 s of speech, the chunks and their timestamps are the same as the pipeline of transformers for `whisper-tiny.en` and `whisper-base`. The end of the last chunk can be after the end of the audio, as in transformers.
+The timestamps have steps of 0.02 s. On 62.5 s of speech, the chunks and their timestamps are the same as the pipeline of transformers for `whisper-tiny.en` and `whisper-base`. With `whisper-tiny.en`, the first chunk ends at 50.44 s. The end of the last chunk can be after the end of the audio, as in transformers.
 
 ### Word timestamps
 
@@ -132,7 +132,7 @@ The decoder must give the outputs `cross_attentions.N`. `Xenova/whisper-tiny.en`
 
 In Chinese, Japanese, Thai, Lao, Burmese and Cantonese, each piece of complete characters is a word, as OpenAI whisper and transformers.js do. The `:language` option gives the language. With `task: :translate`, the text is English, so the words split at spaces. The pipeline of Python transformers does not know the language there, so it splits all languages at spaces.
 
-With `whisper-tiny.en` and greedy selection, the words and their times are the same as the pipeline of transformers with `chunk_length_s=30`: 17 words on 5.9 s of speech, and 150 words on 62.5 s of speech. On the CPU with EXLA, the extra run of the decoder and the time warping add 2% to 4% to the time of `:segments`.
+With `whisper-tiny.en` and greedy selection, the words and their times are the same as the pipeline of transformers with `chunk_length_s=30`: 17 words on 5.9 s of speech, and 150 words on 62.5 s of speech. On 62.5 s of speech, the first word " Mr." ends at 0.96 s. On the CPU with EXLA, the extra run of the decoder and the time warping add 2% to 4% to the time of `:segments`.
 
 ### Speed
 
