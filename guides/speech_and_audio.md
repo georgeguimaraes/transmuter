@@ -230,6 +230,8 @@ The tests compare the features with `ClapFeatureExtractor` within 1.0e-3 dB. Wit
 
 `Transmuter.Audio.text_to_speech/2` speaks text with two model types. It gives `%{audio: audio, sampling_rate: rate}`, as the `text-to-speech` pipeline of Python transformers. `audio` is an f32 tensor of PCM samples.
 
+`text_to_speech/2` does not run Kokoro, because Kokoro reads phonemes. See [Kokoro text-to-speech](#kokoro-text-to-speech) for Kokoro with tensors.
+
 ```elixir
 serving =
   Transmuter.Audio.text_to_speech({:hf, "Xenova/mms-tts-eng"},
@@ -292,10 +294,6 @@ ONNX Runtime on the fp32 SpeechT5 export, with the same dropout, gives 19 steps 
 On an Apple M-series GPU, `Xenova/mms-tts-eng` makes 2 s of speech in 0.23 s. `Xenova/speecht5_tts` makes 1.6 s of speech in 3.3 s: each of its 49 decoder steps takes about 68 ms. The decoder computes its positions from the length of its inputs, so each step has a new shape. Each shape compiles on its first run, and the compiled decoder keeps 1024 shapes.
 
 The serving runs each text alone, because the length of the audio depends on the text. A list of texts runs one text after the other.
-
-### Kokoro
-
-`text_to_speech/2` does not run Kokoro, because Kokoro reads phonemes. See [Kokoro text-to-speech](#kokoro-text-to-speech) for Kokoro with tensors.
 
 ### MMS-TTS with tensors
 
