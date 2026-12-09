@@ -646,6 +646,107 @@ defmodule Transmuter.OpsTest do
     assert diff.(present_v[[row, .., span]], chunk_v[[0, .., span]]) == 0.0
   end
 
+  # The paged cache of GroupQueryAttention gives the outputs and the presents of the buffer of
+  # each row. The rows of 3 buffers of 64 rows go to blocks of 16 in a shuffled pool with a
+  # scratch block 0, and the table gives the blocks of each row. A step of one token for each
+  # row, a step of 8 tokens with the causal mask and a local window, and a ragged step with a
+  # bias for each row and token give the values of the buffers, within 1e-5. The step of one
+  # token in f16 also gives them, within the tolerance of f16: on CUDA, the paged attention of
+  # cuDNN reads the shuffled blocks of a pool with more blocks than rows.
+  test "a paged GroupQueryAttention gives the values of the buffers of its rows" do
+    {heads, kv_heads, head_size, block, width} = {4, 2, 16, 16, 4}
+    {pasts, rows, capacity} = {[5, 20, 40], 3, block * width}
+    int = &%Transmuter.Onnx.AttributeProto{name: &1, type: :INT, i: &2}
+    total = Nx.tensor(capacity, type: :s32, backend: Nx.BinaryBackend)
+    count = 1 + rows * width + 3
+    ids = Enum.shuffle(1..(count - 1)) |> Enum.take(rows * width)
+    table = ids |> Nx.tensor(type: :s32) |> Nx.reshape({rows, width})
+    key = Nx.Random.key(5)
+    {past_k, key} = Nx.Random.normal(key, shape: {rows, kv_heads, capacity, head_size})
+    {past_v, key} = Nx.Random.normal(key, shape: {rows, kv_heads, capacity, head_size})
+
+    # The pool holds block j of row r at table[r][j], and zeros elsewhere.
+    pool = fn past ->
+      blocks =
+        past
+        |> Nx.reshape({rows, kv_heads, width, block, head_size})
+        |> Nx.transpose(axes: [0, 2, 1, 3, 4])
+        |> Nx.reshape({rows * width, kv_heads, block, head_size})
+
+      zeros = Nx.broadcast(Nx.tensor(0, type: Nx.type(past)), {count, kv_heads, block, head_size})
+      Nx.indexed_put(zeros, Nx.reshape(Nx.tensor(ids), {:auto, 1}), blocks)
+    end
+
+    gather = fn pool ->
+      pool
+      |> Nx.take(Nx.flatten(table))
+      |> Nx.reshape({rows, width, kv_heads, block, head_size})
+      |> Nx.transpose(axes: [0, 2, 1, 3, 4])
+      |> Nx.reshape({rows, kv_heads, capacity, head_size})
+    end
+
+    node = fn domain, attributes ->
+      %Transmuter.Onnx.NodeProto{
+        op_type: "GroupQueryAttention",
+        domain: domain,
+        input: [],
+        output: ~w(y present_k present_v),
+        attribute: [int.("num_heads", heads), int.("kv_num_heads", kv_heads) | attributes]
+      }
+    end
+
+    # The inputs that are nil stay nil, and the total sequence length is a static scalar.
+    run = fn node, inputs ->
+      at = for {t, i} <- Enum.with_index(inputs), t != nil and i != 6, do: i
+      tensors = for i <- at, do: Nx.backend_transfer(Enum.at(inputs, i), @backend)
+
+      Nx.Defn.jit_apply(
+        fn tuple ->
+          values = Map.new(Enum.zip(at, Tuple.to_list(tuple)))
+          all = for i <- 0..(length(inputs) - 1), do: if(i == 6, do: total, else: values[i])
+          List.to_tuple(Transformer.apply(node, all, 21))
+        end,
+        [List.to_tuple(tensors)],
+        @compiler
+      )
+    end
+
+    diff = &(Nx.subtract(&1, &2) |> Nx.abs() |> Nx.reduce_max() |> Nx.to_number())
+
+    for {label, s, attributes, chunk_row, type, tolerance} <- [
+          {"one token", 1, [], nil, :f32, 1.0e-5},
+          {"one token in f16", 1, [], nil, :f16, 5.0e-3},
+          {"8 tokens with a window", 8, [int.("local_window_size", 6)], nil, :f32, 1.0e-5},
+          {"ragged", 3 + 8, [], 1, :f32, 1.0e-5}
+        ] do
+      b = if chunk_row, do: 1, else: rows
+      {q, key2} = Nx.Random.normal(key, shape: {b, s, heads * head_size}, type: type)
+      {k, key2} = Nx.Random.normal(key2, shape: {b, s, kv_heads * head_size}, type: type)
+      {v, key2} = Nx.Random.normal(key2, shape: {b, s, kv_heads * head_size}, type: type)
+      {past_k, past_v} = {Nx.as_type(past_k, type), Nx.as_type(past_v, type)}
+
+      {seqlens, bias} =
+        if chunk_row do
+          {bias, _key} = Nx.Random.normal(key2, shape: {rows, 1, s, capacity})
+          {Enum.with_index(pasts, &if(&2 == chunk_row, do: &1 + 8, else: &1)), bias}
+        else
+          {Enum.map(pasts, &(&1 + s - 1)), nil}
+        end
+
+      seqlens = Nx.tensor(seqlens, type: :s32)
+      row = chunk_row && Nx.tensor([chunk_row], type: :s64)
+      contiguous = node.(if(chunk_row, do: "transmuter", else: "com.microsoft"), attributes)
+      inputs = [q, k, v, past_k, past_v, seqlens, total, nil, nil, nil, bias]
+      {y, present_k, present_v} = run.(contiguous, inputs ++ if(row, do: [row], else: []))
+
+      inputs = [q, k, v, pool.(past_k), pool.(past_v), seqlens, total, nil, nil, nil, bias]
+      {paged_y, pool_k, pool_v} = run.(node.("transmuter", attributes), inputs ++ [row, table])
+      assert diff.(paged_y, y) < tolerance, label
+      assert diff.(gather.(pool_k), present_k) == 0.0, label
+      assert diff.(gather.(pool_v), present_v) == 0.0, label
+    end
+  end
+
   # MLX 0.32.4 has fused kernels for some head sizes. With 16 queries, a head size of 60 pads
   # to 64 for the "full" kernel, 64 and 72 take it as they are, and 256 has no fused size
   # within 1.25 times, so the Nx core runs in chunks. Each case gives the values of the Nx core.

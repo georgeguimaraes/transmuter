@@ -980,7 +980,8 @@ defmodule Transmuter.GenerationTest do
   # with the last columns of the attention mask. The tiny export does not read the mask, so the
   # test adds that read. In the layout of ONNX, these columns are 1 for the tokens of the step,
   # so the tokens stay those of ONNX Runtime. The tiny Granite 4.0 H export gives the same tokens
-  # without its state, so the test does not use it.
+  # without its state, so the test does not use it. With kv_cache: :paged, the state of each row
+  # stays outside the pool of blocks, and the tokens are the same.
   @tag ci_partition: 10
   test "a decoder with a recurrent state gives the tokens of ONNX Runtime" do
     source = "onnx-internal-testing/tiny-random-Lfm2ForCausalLM"
@@ -993,36 +994,38 @@ defmodule Transmuter.GenerationTest do
     second_tokens = [41_645, 41_173, 60_239, 27_014, 54_627, 63_324, 41_645, 65_531]
     ids = &Enum.map(&1, fn row -> Enum.map(row, fn token -> hd(token) end) end)
 
-    compile = fn steps ->
-      ctx = Generation.context(repo, model, max_new_tokens: 8, decode_steps: steps)
+    compile = fn steps, cache ->
+      ctx = Generation.context(repo, model, [max_new_tokens: 8, decode_steps: steps] ++ cache)
       assert ctx.states == ["past_conv.1"] and ctx.widths.with_cache == [1]
       assert "transmuter.token_mask" in ctx.model.inputs
       Generation.compile(ctx, 2, @opts[:defn_options])
     end
 
-    ctx = compile.(1)
-    assert ids.(Generation.generate(ctx, [first, []], [0, 0])) == [first_tokens, []]
-    assert ids.(Generation.generate(ctx, prompts, [0, 0])) == [first_tokens, second_tokens]
+    for cache <- [[], [kv_cache: :paged]] do
+      ctx = compile.(1, cache)
+      assert ids.(Generation.generate(ctx, [first, []], [0, 0])) == [first_tokens, []]
+      assert ids.(Generation.generate(ctx, prompts, [0, 0])) == [first_tokens, second_tokens]
 
-    assert ids.(Generation.generate(compile.(4), prompts, [0, 0])) == [
-             first_tokens,
-             second_tokens
-           ]
+      assert ids.(Generation.generate(compile.(4, cache), prompts, [0, 0])) == [
+               first_tokens,
+               second_tokens
+             ]
 
-    request = &%{row: &1, prompt: &2, seed: 0, budget: 8}
-    group = Generation.admit(ctx, Generation.open(ctx, 2), [request.(0, first)])
-    group = Enum.reduce(1..3, group, fn _step, group -> Generation.next(ctx, group) end)
-    group = Generation.admit(ctx, group, [request.(1, second)])
-    group = run_until(ctx, group, &Enum.at(&1.done, 0))
-    assert row_tokens(group, 0) == first_tokens
+      request = &%{row: &1, prompt: &2, seed: 0, budget: 8}
+      group = Generation.admit(ctx, Generation.open(ctx, 2), [request.(0, first)])
+      group = Enum.reduce(1..3, group, fn _step, group -> Generation.next(ctx, group) end)
+      group = Generation.admit(ctx, group, [request.(1, second)])
+      group = run_until(ctx, group, &Enum.at(&1.done, 0))
+      assert row_tokens(group, 0) == first_tokens
 
-    # Row 1 still runs. The convolution of a prompt of one token reads the state of its row, so
-    # a state that the admission did not set to zero gives other tokens.
-    group = Generation.admit(ctx, group, [request.(0, [1])])
-    group = run_until(ctx, group, &Enum.all?(&1.done))
-    assert row_tokens(group, 0) == [5570, 38_892, 45_625, 27_809, 62_419, 5570, 19_449, 52_591]
-    assert row_tokens(group, 1) == second_tokens
-    Generation.finish(group)
+      # Row 1 still runs. The convolution of a prompt of one token reads the state of its row, so
+      # a state that the admission did not set to zero gives other tokens.
+      group = Generation.admit(ctx, group, [request.(0, [1])])
+      group = run_until(ctx, group, &Enum.all?(&1.done))
+      assert row_tokens(group, 0) == [5570, 38_892, 45_625, 27_809, 62_419, 5570, 19_449, 52_591]
+      assert row_tokens(group, 1) == second_tokens
+      Generation.finish(group)
+    end
   end
 
   # The read of the mask before the short convolution of the larger LFM2 exports: the inputs of
@@ -1263,19 +1266,119 @@ defmodule Transmuter.GenerationTest do
     {Generation.compile(ctx, 2, @opts[:defn_options]), single, request}
   end
 
+  # With kv_cache: :paged, the cache of a group is a pool of blocks of 16 rows, and each row has
+  # a table of its blocks. A group of 8 rows with a row that runs takes 3 prompts of 5, 23 and
+  # 300 tokens in ragged steps, and the prompt of 300 tokens grows the capacity of the group,
+  # which moves only the tokens of each row. A row that ends gives its blocks back, and the
+  # next request takes them. Each row gives the tokens and the log-probabilities of its prompt
+  # alone, also in the steps of joins with ragged_prompts: false.
+  @tag ci_partition: 7
+  test "the paged cache gives the tokens of each prompt alone" do
+    opts = [outputs: &Generation.outputs/1, variant: :fp32] ++ @opts
+    source = {:hf, "HuggingFaceTB/SmolLM2-135M-Instruct"}
+    {repo, model, _tokenizer} = Transmuter.Serving.load!(source, opts, :fp32)
+    repo = %{repo | generation_config: %{}}
+    prompt = fn n, k -> for i <- 1..n, do: rem(i * 37 + k * 101, 49_000) + 100 end
+    prompts = for {n, k} <- [{30, 1}, {5, 2}, {23, 3}, {300, 4}, {17, 5}], do: prompt.(n, k)
+    base = [strategy: :sampling, max_new_tokens: 12, token_logprobs: true]
+    single = Generation.compile(Generation.context(repo, model, base), 1, @opts[:defn_options])
+    alone = &(single |> Generation.generate([&1], [&2]) |> hd())
+
+    for paged <- [[], [ragged_prompts: false]] do
+      ctx = Generation.context(repo, model, base ++ [kv_cache: :paged] ++ paged)
+      ctx = Generation.compile(ctx, 8, @opts[:defn_options])
+      request = &%{row: &1, prompt: Enum.at(prompts, &2), seed: &2 + 3, budget: 12}
+      [running | others] = Enum.to_list(0..3)
+
+      group = Generation.admit(ctx, Generation.open(ctx, 8), [request.(0, running)])
+      group = Generation.next(ctx, group)
+      group = Generation.admit(ctx, group, for(i <- others, do: request.(i, i)))
+      group = run_until(ctx, group, &Enum.at(&1.done, 1))
+      first = Generation.row_tokens(group, 1)
+      group = Generation.admit(ctx, group, [request.(1, 4)])
+      group = run_until(ctx, group, &Enum.all?(&1.done))
+
+      rows = [
+        {first, 1}
+        | for(
+            {row, i} <- [{0, 0}, {1, 4}, {2, 2}, {3, 3}],
+            do: {Generation.row_tokens(group, row), i}
+          )
+      ]
+
+      for {tokens, i} <- rows do
+        expected = alone.(Enum.at(prompts, i), i + 3)
+        assert Enum.map(tokens, &hd/1) == Enum.map(expected, &hd/1), inspect({paged, i})
+
+        for {[_id, a], [_id2, b]} <- Enum.zip(tokens, expected),
+            do: assert_in_delta(a, b, 1.0e-4, inspect({paged, i}))
+      end
+
+      Generation.finish(group)
+    end
+  end
+
+  # With shared prefixes, the paged cache keeps one copy of the blocks of a prompt start. Two
+  # prompts start with the same 64 tokens, 4 whole blocks. The second one joins after the
+  # first one ran, takes its 4 blocks with a second reference, and runs only its other tokens.
+  # Then, in a pool of 13 blocks, the first row ends and leaves its whole blocks cached, and two
+  # other prompts need more blocks than are free, so they take the cached blocks that no row
+  # reads. Each row gives the tokens and the log-probabilities of its prompt alone.
+  @tag ci_partition: 7
+  test "the paged cache shares the blocks of a prompt start and evicts the cached ones" do
+    opts = [outputs: &Generation.outputs/1, variant: :fp32] ++ @opts
+    source = {:hf, "HuggingFaceTB/SmolLM2-135M-Instruct"}
+    {repo, model, _tokenizer} = Transmuter.Serving.load!(source, opts, :fp32)
+    repo = %{repo | generation_config: %{"eos_token_id" => -1}}
+    prompt = fn n, k -> for i <- 1..n, do: rem(i * 37 + k * 101, 49_000) + 100 end
+    system = prompt.(64, 9)
+    prompts = [system ++ prompt.(20, 1), system ++ prompt.(30, 2), prompt.(70, 3), prompt.(75, 4)]
+    base = [strategy: :greedy, max_new_tokens: 12, token_logprobs: true]
+    single = Generation.compile(Generation.context(repo, model, base), 1, @opts[:defn_options])
+    alone = &(single |> Generation.generate([&1], [0]) |> hd())
+    ctx = Generation.context(repo, model, [kv_cache: :paged] ++ base)
+    ctx = Map.merge(ctx, %{prefix_rows: 64, pool_blocks: 13})
+    ctx = Generation.compile(ctx, 2, @opts[:defn_options])
+    request = &%{row: &1, prompt: Enum.at(prompts, &2), seed: 0, budget: 12}
+
+    group = Generation.admit(ctx, Generation.open(ctx, 2), [request.(0, 0)])
+    group = Generation.next(ctx, group)
+    group = Generation.admit(ctx, group, [request.(1, 1)])
+    [first, second] = group.state.blocks
+    assert {Enum.at(group.state.lengths, 1), Enum.take(second, 4)} == {64, Enum.take(first, 4)}
+    assert Enum.map(Enum.take(first, 4), &group.state.shared.refs[&1]) == [2, 2, 2, 2]
+    group = run_until(ctx, group, &Enum.all?(&1.done))
+    shared = for row <- 0..1, do: {Generation.row_tokens(group, row), row}
+
+    group = Generation.admit(ctx, group, [request.(0, 2), request.(1, 3)])
+    group = run_until(ctx, group, &Enum.all?(&1.done))
+    evicted = for row <- 0..1, do: {Generation.row_tokens(group, row), row + 2}
+
+    for {tokens, i} <- shared ++ evicted do
+      expected = alone.(Enum.at(prompts, i))
+      assert Enum.map(tokens, &hd/1) == Enum.map(expected, &hd/1), inspect(i)
+
+      for {[_id, a], [_id2, b]} <- Enum.zip(tokens, expected),
+          do: assert_in_delta(a, b, 1.0e-4, inspect(i))
+    end
+
+    Generation.finish(group)
+  end
+
   # A decode loop runs up to 4 steps in one call, and stops each row in the graph at an eos
   # token or at its budget. The rows get their first tokens in calls of 1, 2 and 4 steps, one
   # row stops at an eos token inside a call, and 10 new tokens are not a multiple of 4. The
   # loops give the tokens and the log-probabilities of one step for each call, in both cache
-  # modes of buffers, with greedy selection and with sampling.
+  # modes of buffers and with the paged cache, with greedy selection and with sampling.
   @tag ci_partition: 10
   test "decode loops give the tokens and log-probabilities of one step for each call" do
     sources = [
-      {{:hf, "onnx-community/SmolLM2-135M-Instruct-ONNX"}, :append},
-      {{:hf, "HuggingFaceTB/SmolLM2-135M-Instruct"}, :in_place}
+      {{:hf, "onnx-community/SmolLM2-135M-Instruct-ONNX"}, :append, []},
+      {{:hf, "HuggingFaceTB/SmolLM2-135M-Instruct"}, :in_place, []},
+      {{:hf, "HuggingFaceTB/SmolLM2-135M-Instruct"}, :in_place, [kv_cache: :paged]}
     ]
 
-    for {source, mode} <- sources,
+    for {source, mode, cache} <- sources,
         opts = [outputs: &Generation.outputs/1, variant: :fp32] ++ @opts,
         {repo, model, tokenizer} = Transmuter.Serving.load!(source, opts, :fp32),
         strategy <- [:greedy, :sampling] do
@@ -1287,7 +1390,7 @@ defmodule Transmuter.GenerationTest do
 
       generate = fn config, steps ->
         repo = %{repo | generation_config: config}
-        opts = [strategy: strategy, max_new_tokens: 10, token_logprobs: true]
+        opts = [strategy: strategy, max_new_tokens: 10, token_logprobs: true] ++ cache
         ctx = Generation.context(repo, model, [decode_steps: steps] ++ opts)
         assert ctx.mode == mode
         ctx = Generation.compile(ctx, 3, @opts[:defn_options])

@@ -109,13 +109,19 @@ defmodule Transmuter.Ops.Transformer do
   # each row, then C tokens of the chunk row. Each row writes its token at seqlens_k, and the
   # chunk goes before the token of its row, at seqlens_k - C of that row. A step whose batch
   # is the batch of the buffers runs as the ONNX op, and the row is not read.
+  #
+  # With the paged cache of Transmuter.Generation, the node also takes a block table {rows,
+  # blocks}: the past and the present are a pool of blocks {blocks, heads, block, head_size},
+  # shared by all rows, and the table gives the blocks of each row in order (see
+  # attend_sequences/7). A position past the blocks of a row reads block 0, a scratch block.
   defp op(node = %{op_type: "GroupQueryAttention", domain: "transmuter"}, inputs) do
-    {inputs, [row]} = Enum.split(inputs, -1)
-    group_query_attention(node, inputs, row)
+    {inputs, extra} = Enum.split(inputs, 11)
+    [row, table] = optional(extra, 2)
+    group_query_attention(node, inputs, row, table)
   end
 
   defp op(node = %{op_type: "GroupQueryAttention"}, inputs),
-    do: group_query_attention(node, inputs, nil)
+    do: group_query_attention(node, inputs, nil, nil)
 
   # com.microsoft MultiHeadAttention: query {B, S, N*H}, key/value {B, L, N*H} or {B, N, L, H}.
   defp op(node = %{op_type: "MultiHeadAttention"}, [q, k, v | optional]) do
@@ -537,14 +543,14 @@ defmodule Transmuter.Ops.Transformer do
         Nx.concatenate([rotated, Nx.slice_along_axis(x, rot, head_size - rot, axis: 3)], axis: 3)
   end
 
-  defp group_query_attention(node, inputs, row) do
+  defp group_query_attention(node, inputs, row, table) do
     [q, k, v, past_k, past_v, seqlens_k, total_len | optional] = inputs
     [cos_cache, sin_cache, position_ids, attention_bias] = optional(optional, 4)
     heads = attr(node, "num_heads")
     kv_heads = attr(node, "kv_num_heads")
     {q, k, v} = split_packed_qkv(q, k, v, heads, kv_heads)
     {b, s, _} = Nx.shape(q)
-    rows = Nx.axis_size(past_k, 0)
+    rows = if table, do: Nx.axis_size(table, 0), else: Nx.axis_size(past_k, 0)
     total_len = scalar!(total_len)
 
     q = to_heads(q, heads)
@@ -582,9 +588,15 @@ defmodule Transmuter.Ops.Transformer do
         {q, k}
       end
 
-    capacity = max(Nx.axis_size(past_k, 2), total_len)
-    present_k = write_cache(past_k, k, token_rows, writes, capacity)
-    present_v = write_cache(past_v, v, token_rows, writes, capacity)
+    {present_k, present_v, attend} =
+      cache_attention(
+        node,
+        {past_k, past_v},
+        {k, v},
+        {token_rows, writes},
+        table,
+        max(Nx.axis_size(past_k, 2), total_len)
+      )
 
     out =
       case offsets do
@@ -595,20 +607,76 @@ defmodule Transmuter.Ops.Transformer do
           tokens = q |> Nx.slice_along_axis(0, rows, axis: 2) |> Nx.transpose(axes: [2, 1, 0, 3])
           chunk = Nx.slice_along_axis(q, rows, s - rows, axis: 2)
           row = Nx.as_type(row, :s64)
-          [row_k, row_v] = for t <- [present_k, present_v], do: Nx.take(t, row, axis: 0)
           {token_bias, chunk_bias} = ragged_bias(attention_bias, rows, row, s)
-          tokens = attend_sequences(node, tokens, present_k, present_v, seqlens, token_bias)
-          chunk = attend_sequences(node, chunk, row_k, row_v, start, chunk_bias)
+          tokens = attend.(tokens, nil, seqlens, token_bias)
+          chunk = attend.(chunk, row, start, chunk_bias)
           tokens = tokens |> from_heads() |> Nx.reshape({1, rows, heads * head_size})
           Nx.concatenate([tokens, from_heads(chunk)], axis: 1)
 
         offsets ->
-          node
-          |> attend_sequences(q, present_k, present_v, offsets, attention_bias)
-          |> from_heads()
+          q |> attend.(nil, offsets, attention_bias) |> from_heads()
       end
 
     [out, present_k, present_v]
+  end
+
+  # Writes the new keys and values of each token into the cache, and gives the attention on
+  # the cache: a function of the queries, the row of the buffers that they read (nil for one
+  # sequence of queries for each row), their position offsets and their bias. Without a table,
+  # the cache is a buffer of `capacity` rows for each row. With a table, it is a pool of blocks,
+  # and token t of row r at position p writes slot p rem block of block table[r][p div block].
+  defp cache_attention(node, {past_k, past_v}, {k, v}, {token_rows, writes}, nil, capacity) do
+    present_k = write_cache(past_k, k, token_rows, writes, capacity)
+    present_v = write_cache(past_v, v, token_rows, writes, capacity)
+
+    attend = fn
+      q, nil, offsets, bias ->
+        attend_sequences(node, q, present_k, present_v, offsets, bias)
+
+      q, row, offsets, bias ->
+        [row_k, row_v] = for t <- [present_k, present_v], do: Nx.take(t, row, axis: 0)
+        attend_sequences(node, q, row_k, row_v, offsets, bias)
+    end
+
+    {present_k, present_v, attend}
+  end
+
+  defp cache_attention(node, {pool_k, pool_v}, {k, v}, {token_rows, writes}, table, _capacity) do
+    {_blocks, _heads, block, _head_size} = Nx.shape(pool_k)
+    width = Nx.axis_size(table, 1)
+    index = Nx.add(Nx.multiply(token_rows, width), Nx.quotient(writes, block))
+    blocks = Nx.take(Nx.flatten(Nx.as_type(table, :s64)), index)
+    slots = Nx.remainder(writes, block)
+    present_k = write_cache(pool_k, k, blocks, slots, block)
+    present_v = write_cache(pool_v, v, blocks, slots, block)
+
+    attend = fn
+      q, nil, offsets, bias ->
+        attend_sequences(node, q, present_k, present_v, offsets, bias, table)
+
+      q, row, offsets, bias ->
+        table = Nx.take(table, row, axis: 0)
+        attend_sequences(node, q, present_k, present_v, offsets, bias, table)
+    end
+
+    {present_k, present_v, attend}
+  end
+
+  # The blocks of each row of `table`, {rows, width} or {rows, 1, width, 1}, as one buffer
+  # {rows, heads, width * block, head_size}. The gather is a copy of the cache that the rows
+  # read. Without a table, the buffer is the cache.
+  defp gather_blocks(buffer, nil), do: buffer
+
+  defp gather_blocks(pool, table) do
+    {_blocks, heads, block, head_size} = Nx.shape(pool)
+    rows = Nx.axis_size(table, 0)
+    width = div(Nx.size(table), rows)
+
+    pool
+    |> Nx.take(Nx.flatten(table))
+    |> Nx.reshape({rows, width, heads, block, head_size})
+    |> Nx.transpose(axes: [0, 2, 1, 3, 4])
+    |> Nx.reshape({rows, heads, width * block, head_size})
   end
 
   # The attention bias of a ragged step for the token of each row and for the chunk. The graph
@@ -652,11 +720,19 @@ defmodule Transmuter.Ops.Transformer do
   # lengths do not hide: the keys after the position of a query and before the lengths, at
   # most S - 1 of them, and the keys of the window. So with one query row and no window, there
   # is no bias.
-  defp attend_sequences(node, q, k, v, offsets, attention_bias) do
+  #
+  # With a table {B, width}, k and v are pools of blocks {blocks, N_kv, block, H}, and row b
+  # reads the blocks table[b] in order, width * block keys. Without a bias, the attention block
+  # takes the pools and the table, which the paged attention of cuDNN reads on CUDA. cuDNN
+  # takes no bias with paged keys here, so with a bias, such as the causal bias of a prompt or
+  # of the chunk of a ragged step, the blocks of each row are gathered first, and the block
+  # takes dense keys and values, which the fused kernels with a bias read.
+  defp attend_sequences(node, q, k, v, offsets, attention_bias, table \\ nil) do
     {b, _heads, s, _head_size} = Nx.shape(q)
     offsets = Nx.as_type(offsets, :s32)
     positions = query_positions(s, Nx.reshape(offsets, {b, 1, 1, 1}))
-    keys = key_positions(Nx.axis_size(k, 2))
+    t = if table, do: Nx.axis_size(table, 1) * Nx.axis_size(k, 2), else: Nx.axis_size(k, 2)
+    keys = key_positions(t)
     window = attr(node, "local_window_size", -1)
     after_query = s - 1
 
@@ -675,7 +751,11 @@ defmodule Transmuter.Ops.Transformer do
       lengths: Nx.add(offsets, s)
     }
 
-    attend(q, k, v, opts)
+    if opts.bias do
+      attend(q, gather_blocks(k, table), gather_blocks(v, table), opts)
+    else
+      attend(q, k, v, Map.put(opts, :table, table))
+    end
   end
 
   # Writes new {B, N, S, H} into a {R, N, capacity, H} buffer: token j of sequence i goes to the
@@ -753,6 +833,8 @@ defmodule Transmuter.Ops.Transformer do
   #     causal mask to the last query, so past keys stay visible.
   #   * :lengths - optional, nil or the s32 {B} live keys of each row. The keys at or after
   #     them are hidden. Without lengths, all T keys are live.
+  #   * :table - optional, nil or the block table {B, width} of k and v when they are pools of
+  #     blocks (see attend_sequences/7). It needs :lengths.
   #
   # The masks broadcast to {B, N, S, T}. The core is the Nx.block of Transmuter.Ops.Attention
   # on every backend, so a compiler can run it as one kernel. Its default function is
@@ -764,13 +846,16 @@ defmodule Transmuter.Ops.Transformer do
     {b, _heads, s, _head_size} = Nx.shape(q)
     lengths = opts[:lengths] && opts.lengths |> Nx.as_type(:s32) |> Nx.reshape({b})
     query_lengths = lengths && Nx.broadcast(Nx.tensor(s, type: :s32), {b})
+    table = opts[:table] && opts.table |> Nx.as_type(:s32) |> Nx.reshape({b, 1, :auto, 1})
 
     masks =
       for {name, mask} <- [
             bias: bias,
             hidden: opts.hidden,
             query_lengths: query_lengths,
-            key_lengths: lengths
+            key_lengths: lengths,
+            key_table: table,
+            value_table: table
           ],
           mask,
           do: {name, mask}
@@ -782,8 +867,13 @@ defmodule Transmuter.Ops.Transformer do
       )
 
     args = [q, k, v | Keyword.values(masks)]
-    out = Nx.template(put_elem(Nx.shape(q), 3, Nx.axis_size(v, 3)), Nx.type(q))
-    Nx.block(attention, args, out, attention_fun(length(args)))
+
+    out =
+      {Nx.template(put_elem(Nx.shape(q), 3, Nx.axis_size(v, 3)), Nx.type(q)),
+       Nx.template({0}, :u8)}
+
+    {out, _workspace} = Nx.block(attention, args, out, attention_fun(length(args)))
+    out
   end
 
   defp attention_fun(3), do: &attention(&1, [&2, &3, &4])
@@ -791,38 +881,52 @@ defmodule Transmuter.Ops.Transformer do
   defp attention_fun(5), do: &attention(&1, [&2, &3, &4, &5, &6])
   defp attention_fun(6), do: &attention(&1, [&2, &3, &4, &5, &6, &7])
   defp attention_fun(7), do: &attention(&1, [&2, &3, &4, &5, &6, &7, &8])
+  defp attention_fun(8), do: &attention(&1, [&2, &3, &4, &5, &6, &7, &8, &9])
+  defp attention_fun(9), do: &attention(&1, [&2, &3, &4, &5, &6, &7, &8, &9, &10])
 
   # The default function of the attention block. On EMLX without softcap, one kernel of MLX
   # computes it when it takes the shapes, or when the head size padded with zeros takes it
   # (see Transmuter.Ops.mlx_attention/4): the causal kernel when the causal mask is the only
   # mask, or else the kernel with one additive mask in the type of q. Otherwise the Nx core
   # runs in chunks of query rows, because the fallback of MLX builds the scores of all rows
-  # at once.
+  # at once. With block tables, the blocks of each row are gathered first. The second output
+  # is the empty workspace of the block (see Transmuter.Ops.Attention).
   defp attention(attention, [q, k, v | masks]) do
+    {tables, masks} =
+      attention.masks |> Enum.zip(masks) |> Map.new() |> Map.split([:key_table, :value_table])
+
+    k = gather_blocks(k, tables[:key_table])
+    v = gather_blocks(v, tables[:value_table])
+
     opts =
       attention
       |> Map.take([:scale, :softcap, :causal])
       |> Map.merge(%{bias: nil, hidden: nil, query_lengths: nil, key_lengths: nil})
-      |> Map.merge(Map.new(Enum.zip(attention.masks, masks)))
+      |> Map.merge(masks)
       |> live_keys(Nx.axis_size(k, 2))
 
     type = Nx.type(q)
 
-    case emlx?(q) and opts.softcap == 0 and
-           mlx_attention(Nx.shape(q), Nx.shape(k), Nx.axis_size(v, 3), mask_kind(opts)) do
-      :fused ->
-        fused_attention(q, Nx.as_type(k, type), Nx.as_type(v, type), opts)
+    out =
+      case emlx?(q) and opts.softcap == 0 and
+             mlx_attention(Nx.shape(q), Nx.shape(k), Nx.axis_size(v, 3), mask_kind(opts)) do
+        :fused ->
+          fused_attention(q, Nx.as_type(k, type), Nx.as_type(v, type), opts)
 
-      {:pad, size} ->
-        pad =
-          &Nx.pad(&1, 0, [{0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, size - Nx.axis_size(&1, 3), 0}])
+        {:pad, size} ->
+          pad =
+            &Nx.pad(&1, 0, [{0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, size - Nx.axis_size(&1, 3), 0}])
 
-        out = fused_attention(pad.(q), pad.(Nx.as_type(k, type)), pad.(Nx.as_type(v, type)), opts)
-        Nx.slice_along_axis(out, 0, Nx.axis_size(v, 3), axis: 3)
+          out =
+            fused_attention(pad.(q), pad.(Nx.as_type(k, type)), pad.(Nx.as_type(v, type)), opts)
 
-      _plain ->
-        plain_attention(q, k, v, opts)
-    end
+          Nx.slice_along_axis(out, 0, Nx.axis_size(v, 3), axis: 3)
+
+        _plain ->
+          plain_attention(q, k, v, opts)
+      end
+
+    {out, Nx.broadcast(Nx.tensor(0, type: :u8), {0})}
   end
 
   # An f16 cache stays f16: the dots run in f16, and the scores, the masks and the softmax in

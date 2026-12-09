@@ -44,6 +44,8 @@ defmodule Transmuter.ContinuousBatching do
 
     * `:capacity_costs` - fixed costs for the shrink of the buffers: `%{slope: ms, per_row: ms}`, the time that one row of capacity adds to a decode step and the time of a move for each row that it copies. The default is `nil`: the server measures them (see `Transmuter.ContinuousBatching.Costs`).
 
+    * `:kv_cache` - `:contiguous` (the default) gives each row a buffer of the capacity of the group. `:paged`, for a decoder in `:in_place`, keeps the cache of all rows in one pool of blocks of 16 rows, which takes the device memory that is left after the rows of the largest `:capacity`, up to the blocks of all rows at that capacity, and gives each row the blocks of its rows (see "Batches" in `Transmuter.Generation`). A request waits until the pool has the blocks of its prompt and its `max_new_tokens`. On CUDA with an f16 or bf16 cache, the decode attention reads the blocks of each row with the paged attention of cuDNN, so a decode step takes about the time of the contiguous cache: 12.4 ms for 64 rows of Qwen3-0.6B fp16 on an RTX 3060. Prompts and f32 caches gather the blocks of each row into one buffer first, which can make a step take twice the time. EMLX and the EXLA host client have no cuDNN, so all their steps gather the blocks: the paged cache gives the same tokens there, and it pays only when the device memory limits the rows. A decoder with a recurrent state keeps the state of each row outside the pool (see "Recurrent state" in `Transmuter.Generation`). With `:prefix_cache`, its rows share the blocks of a prompt start in the pool (see "Prefix cache").
+
     * `:ragged_prompts` - when `true`, the prompts of new requests run in the steps of the rows that run, in chunks of at most 256 tokens, for a decoder in `:in_place` whose graph allows it (see "Batches" in `Transmuter.Generation`). Otherwise they run in steps of all rows. The default is `true`.
 
   The other options are those of the function of the task, without `:compile`, `:stream` and `:stream_done`. The server loads the models and compiles the steps when it starts.
@@ -106,13 +108,15 @@ defmodule Transmuter.ContinuousBatching do
 
   A step compiles the decoder for its shape the first time that the server meets it: the width of the step and the capacity of the buffers. A step has one of five widths, 1, 16, 32, 64 and 512 tokens (see "Batches" in `Transmuter.Generation`), so a group has at most five shapes for each capacity, 81 for a capacity of 4096 rows. A decoder in `:in_place` with ragged steps has the widths 1, 64 and 512, and its ragged steps have one shape for each chunk width of 16, 64 and 256 tokens. Without `compile_steps: true`, a step that meets a new shape compiles it while rows decode, for example about 3 s on CUDA for SmolLM2-135M.
 
-  With `compile_steps: true`, the server runs one step of each shape before it starts, with the writes of the rows of 1 to `:slots` requests that join together and a growth of the buffers from each capacity to the next, and the worker prepares one input of the task, such as a chat with a small image, so that the processor and the encoder compile too. The steps also compile for the encoder outputs of this input and for each larger encoder capacity. With `:prefix_cache`, the server also compiles the copies of each size of a stored prefix into the buffers and into the store,. With 8 rows and a capacity of 4096 rows, the start takes 12 s for SmolLM2-135M and 14 s for SmolVLM-256M on the GPU of a Mac, and 146 s and 153 s on CUDA (RTX 3060), against under 1 s and about 6 s without it. These times are from widths 1, 64 and 512. The ragged steps (see `:ragged_prompts`) replace the widths 16 and 32 of a decoder in `:in_place`. The image features of a group have a power of two of rows (see "Embeddings and image features" in `Transmuter.Generation`), so their merge compiles for few shapes. The processor and an encoder that takes images of each size in one call, such as that of Qwen2-VL, still compile for each new size of image.
+  With `compile_steps: true`, the server runs one step of each shape before it starts, with the writes of the rows of 1 to `:slots` requests that join together and a growth of the buffers from each capacity to the next, and the worker prepares one input of the task, such as a chat with a small image, so that the processor and the encoder compile too. The steps also compile for the encoder outputs of this input and for each larger encoder capacity. With `:prefix_cache`, the server also compiles the copies of each size of a stored prefix into the buffers and into the store. With 8 rows and a capacity of 4096 rows, the start takes 12 s for SmolLM2-135M and 14 s for SmolVLM-256M on the GPU of a Mac, and 146 s and 153 s on CUDA (RTX 3060), against under 1 s and about 6 s without it. These times are from widths 1, 64 and 512. The ragged steps (see `:ragged_prompts`) replace the widths 16 and 32 of a decoder in `:in_place`. The image features of a group have a power of two of rows (see "Embeddings and image features" in `Transmuter.Generation`), so their merge compiles for few shapes. The processor and an encoder that takes images of each size in one call, such as that of Qwen2-VL, still compile for each new size of image.
 
   ## Prefix cache
 
   With `:prefix_cache`, a request reuses the keys and values of the start of its prompt when an earlier request had the same start, such as a system prompt. The server copies them from the store into the row of the request, and the steps run only the rest of the prompt, so the first token comes earlier. The rows of a prefix are whole blocks of 64 tokens, and a prefix leaves at least the last token of the prompt. After the prompt of a request ran, the server copies its whole blocks into the slot that was used the longest time ago, unless the store has them.
 
   The key of each block is a hash of the hash of the block before it and the tokens of the block, so a block matches only after the same tokens. The server also keeps the tokens of each stored block and compares them on a hit, so a collision of hashes cannot give the keys and values of other tokens. A request with image features or encoder outputs does not use the store, because its tokens do not show them. The server raises at the start for a decoder whose rows cannot reuse a prefix (see "Prefixes" in `Transmuter.Generation`). The store is on the device before the server chooses its capacity, so the capacity counts its bytes. With greedy selection, a request gives the text that it gives without the store, as for any other order of the steps.
+
+  With `kv_cache: :paged`, the server keeps no store. Each whole block of 16 tokens that a row writes goes into an index, keyed on the block before it and the tokens of the block, and stays in the pool after its row ends. The pool has room for the cached blocks of `:prefix_cache` rows beyond the blocks of the rows at the largest capacity, when the device memory holds them. A request takes the cached blocks of its prompt start with no copy, and each block has a count of the rows that read it. A row that needs a block when no block is free takes the cached block that no row reads, has no cached block after it and was read the longest time ago.
 
   ## Telemetry
 
@@ -163,7 +167,7 @@ defmodule Transmuter.ContinuousBatching do
     server_opts =
       server_opts ++
         [device_memory: nil, compile_steps: false, prefix_cache: 0] ++
-        [ragged_prompts: true, capacity_costs: nil]
+        [ragged_prompts: true, capacity_costs: nil, kv_cache: :contiguous]
 
     opts =
       opts |> Keyword.validate!(server_opts ++ module.options()) |> Serving.generation_options!()
@@ -176,6 +180,12 @@ defmodule Transmuter.ContinuousBatching do
     end
 
     prefix_slots = prefix_slots!(ctx, opts[:prefix_cache])
+
+    # A paged cache shares the blocks of prefixes in its pool, with no store (see "Prefix cache").
+    {ctx, prefix_slots} =
+      if ctx.kv_cache == :paged,
+        do: {Map.put(ctx, :prefix_rows, opts[:prefix_cache]), 0},
+        else: {ctx, prefix_slots}
 
     # Without :capacity, init/1 takes the capacity up to this one that fits the device memory.
     capacity = opts[:capacity] || @default_capacity
@@ -633,19 +643,30 @@ defmodule Transmuter.ContinuousBatching do
     {live, limit} = Transmuter.device_memory(ctx.backend)
     limit = state.device_memory || limit
 
-    capacity =
-      if state.fixed_capacity?,
-        do: ctx.max_capacity,
-        else: Generation.largest_capacity(ctx, state.slots, live, limit)
+    # A paged cache keeps the largest capacity of a row, and its pool of blocks takes the device
+    # memory (see Transmuter.Generation.pool_blocks/4).
+    {capacity, blocks} =
+      cond do
+        ctx.kv_cache == :paged ->
+          {ctx.max_capacity, Generation.pool_blocks(ctx, state.slots, live, limit)}
 
-    ctx = %{ctx | max_capacity: capacity}
+        state.fixed_capacity? ->
+          {ctx.max_capacity, nil}
+
+        true ->
+          {Generation.largest_capacity(ctx, state.slots, live, limit), nil}
+      end
+
+    ctx = %{ctx | max_capacity: capacity, pool_blocks: blocks}
+    pool = if blocks, do: " and a pool of #{blocks} blocks", else: ""
 
     Logger.info(
-      "Transmuter.ContinuousBatching: a :capacity of #{capacity} rows for #{state.slots} :slots, " <>
-        "with #{live} bytes of device memory in use and a limit of #{inspect(limit)} bytes"
+      "Transmuter.ContinuousBatching: a :capacity of #{capacity} rows#{pool} for " <>
+        "#{state.slots} :slots, with #{live} bytes of device memory in use and a limit of " <>
+        "#{inspect(limit)} bytes"
     )
 
-    sizes = %{capacity: capacity, live_bytes: live, limit_bytes: limit}
+    sizes = %{capacity: capacity, pool_blocks: blocks, live_bytes: live, limit_bytes: limit}
 
     receive do
       {^worker, :ready, example} ->
@@ -949,9 +970,16 @@ defmodule Transmuter.ContinuousBatching do
 
   # A group without running rows starts again: the next requests write the cache from its
   # first row, and the buffers have the capacity of the first step again.
+  #
+  # A paged cache keeps its pool across groups, with the cached blocks of shared prefixes, so
+  # an idle server keeps its group.
+  defp open(state = %{ctx: %{kv_cache: :paged}, group: group}) when group != nil,
+    do: %{state | group: Generation.reopen(state.ctx, group)}
+
   defp open(state), do: %{close(state) | group: Generation.open(state.ctx, state.slots)}
 
   defp close(state = %{group: nil}), do: state
+  defp close(state = %{ctx: %{kv_cache: :paged}}), do: state
 
   defp close(state) do
     Generation.finish(state.group)
@@ -986,7 +1014,11 @@ defmodule Transmuter.ContinuousBatching do
       Enum.map_reduce(admitted, state.prefix, fn {row, request}, prefix ->
         {request, prefix} = with_prefix(request, prefix)
         store? = prefix != nil and request.features == nil and request.inputs == %{}
-        prefix_tokens = get_in(request, [:prefix, :size]) || 0
+
+        prefix_tokens =
+          get_in(request, [:prefix, :size]) ||
+            Generation.shared_tokens(state.ctx, state.group, request)
+
         admit(state, request, prefix_tokens, now)
 
         request =
@@ -1132,9 +1164,10 @@ defmodule Transmuter.ContinuousBatching do
         candidates = [{row, next} | admitted]
         requests = for {row, waiting} <- candidates, do: request(row, waiting)
 
-        if Generation.rows_needed(state.ctx, state.group, requests) <= state.ctx.max_capacity,
-          do: admissions(%{state | queue: queue}, free, candidates),
-          else: {Enum.reverse(admitted), state}
+        if Generation.rows_needed(state.ctx, state.group, requests) <= state.ctx.max_capacity and
+             Generation.blocks_fit?(state.ctx, state.group, requests),
+           do: admissions(%{state | queue: queue}, free, candidates),
+           else: {Enum.reverse(admitted), state}
     end
   end
 

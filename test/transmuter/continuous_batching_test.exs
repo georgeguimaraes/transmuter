@@ -301,6 +301,37 @@ defmodule Transmuter.ContinuousBatchingTest do
     :telemetry.detach(id)
   end
 
+  # With kv_cache: :paged and :prefix_cache, the server shares the cached blocks of a prompt
+  # start in its pool, with no store. The second chat starts with the whole blocks of 16 tokens
+  # of the system prompt of the first chat, takes them with no copy, and runs only the rest of
+  # its prompt. Each chat gives the text that it gives alone.
+  @tag ci_partition: 7
+  test "a paged server shares the blocks of the system prompt of an earlier chat" do
+    source = {:hf, "HuggingFaceTB/SmolLM2-135M-Instruct"}
+    opts = [strategy: :greedy, max_new_tokens: 16] ++ @opts
+
+    chats =
+      for question <- ["Where is the museum?", "When is the entry free?"] do
+        %{messages: [%{role: "system", content: @museum}, %{role: "user", content: question}]}
+      end
+
+    server = start_supervised!({ContinuousBatching, [source: source, slots: 2] ++ opts})
+    alone = for chat <- chats, do: ContinuousBatching.run(server, chat)
+    stop_supervised!(ContinuousBatching)
+
+    spec = [source: source, slots: 2, prefix_cache: 512, kv_cache: :paged] ++ opts
+    server = start_supervised!({ContinuousBatching, spec})
+    first = ContinuousBatching.run(server, hd(chats))
+
+    {second, steps} =
+      step_events(server, fn -> ContinuousBatching.run(server, List.last(chats)) end)
+
+    stop_supervised!(ContinuousBatching)
+    assert [first, second] == alone
+    assert [tokens] = for(%{admitted: 1, prefix_tokens: tokens} <- steps, do: tokens)
+    assert tokens >= 64 and rem(tokens, 16) == 0
+  end
+
   # The two chats share a system prompt of more than 64 tokens. The first one stores the whole
   # blocks of its prompt, and the second one reuses the first block: its prompt runs in one
   # step of 64 tokens or fewer, against two without the store. Each chat gives the text of a
@@ -650,6 +681,49 @@ defmodule Transmuter.ContinuousBatchingTest do
 
     server = start_supervised!({ContinuousBatching, [device_memory: 1, capacity: 512] ++ spec})
     assert capacity.(server) == 512
+  end
+
+  # With kv_cache: :paged and compile_steps: true, the server compiles the steps of each width
+  # of the block table before it starts. A stream and two requests that join it then compile
+  # nothing, and each gives the text that it gives alone.
+  @tag ci_partition: 7
+  test "a paged server compiles nothing after compile_steps and gives each request its text alone" do
+    source = {:hf, "HuggingFaceTB/SmolLM2-135M-Instruct"}
+    opts = [strategy: :greedy, max_new_tokens: 40] ++ @opts
+    inputs = [@fox, "Once upon a time", "Why is the sky blue?"]
+    single = Text.generation(source, opts)
+    alone = for input <- inputs, do: hd(Nx.Serving.run(single, input).results).text
+    parent = self()
+    id = make_ref()
+
+    spec = [source: source, slots: 2, capacity: 512, compile_steps: true, kv_cache: :paged]
+    server = start_supervised!({ContinuousBatching, spec ++ opts})
+
+    :telemetry.attach(
+      id,
+      [:transmuter, :segment, :compile, :stop],
+      fn _event, _measurements, metadata, _config ->
+        if self() == server, do: send(parent, {id, metadata.shapes})
+      end,
+      nil
+    )
+
+    streamer =
+      Task.async(fn ->
+        server
+        |> ContinuousBatching.stream(hd(inputs))
+        |> Enum.map_join(fn chunk ->
+          send(parent, {id, :chunk})
+          chunk
+        end)
+      end)
+
+    assert_receive {^id, :chunk}, 60_000
+    others = ContinuousBatching.run(server, tl(inputs))
+    texts = [Task.await(streamer, :infinity) | Enum.map(others, &hd(&1.results).text)]
+    :telemetry.detach(id)
+    refute_received {^id, [_ | _]}
+    assert texts == alone
   end
 
   # A server with compile_steps runs one step of each shape before it starts. Then a stream
