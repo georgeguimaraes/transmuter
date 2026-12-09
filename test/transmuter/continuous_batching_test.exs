@@ -983,14 +983,18 @@ defmodule Transmuter.ContinuousBatchingTest do
   # merges them, and each write gives new slots. The server frees them and the example, so a
   # garbage collection after the start frees nothing more. Before, tiny Gemma 3 kept 3.9 MB of
   # dead buffers, and Ministral 3 kept 1.5 GB, which a late compile then did not have. The
-  # test counts the buffers of EXLA on the host, which CI also has.
+  # test counts the buffers of a host client of EXLA of its own, which CI also has, so the
+  # other tests that run at the same time do not change the count.
   test "the start with compile_steps leaves no dead device buffers in the server" do
+    clients = Application.fetch_env!(:exla, :clients)
+    Application.put_env(:exla, :clients, Keyword.put(clients, :dead_buffers, platform: :host))
     source = {:hf, "onnx-internal-testing/tiny-random-Gemma3ForConditionalGeneration"}
-    host = [backend: {EXLA.Backend, client: :host}, defn_options: [compiler: EXLA, client: :host]]
+    client = [client: :dead_buffers]
+    host = [backend: {EXLA.Backend, client}, defn_options: [compiler: EXLA] ++ client]
     opts = [variant: :fp32, strategy: :greedy, max_new_tokens: 8] ++ host
     spec = [task: Vision.ImageTextToText, source: source, slots: 2, capacity: 512]
     server = start_supervised!({ContinuousBatching, spec ++ [compile_steps: true] ++ opts})
-    client = EXLA.Client.fetch!(:host)
+    client = EXLA.Client.fetch!(:dead_buffers)
     started = EXLA.Client.get_memory_statistics(client).allocated
     :erlang.garbage_collect(server)
     collected = EXLA.Client.get_memory_statistics(client).allocated
