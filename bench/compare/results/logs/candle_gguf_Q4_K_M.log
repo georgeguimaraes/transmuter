@@ -1,6 +1,6 @@
 avx: false, neon: true, simd128: false, f16c: false
 temp: 0.00 repeat-penalty: 1.00 repeat-last-n: 64
-loaded 310 tensors (390.75MB) in 0.41s
+loaded 310 tensors (390.75MB) in 0.40s
 model built
 formatted prompt: <|im_start|>user
 You are writing a chapter for a textbook on the history of science and technology. Explain in detail how the printing press changed Europe between 1450 and 1650. Describe the technical parts of the press itself, the economics of early print shops, the spread of literacy, the effect on the Reformation, the growth of scientific journals, and the reaction of governments and the church. Give concrete examples of cities, printers, and famous books. Write at least two thousand words, use clear headings for each part, and end with a short summary that compares the printing press with the internet.<|im_end|>
@@ -17,10 +17,10 @@ The printing press, invented by Johannes Gutenberg in the 15th century, revoluti
 
 The printing press, as described in this chapter, was a complex mechanical invention that involved several key technical components. At its core, the press was a series of wooden blocks, each designed to be pressed against a type of parchment, such as vellum or sheepskin, to create a single sheet of printed paper. The press was constructed with a wooden frame, a wooden frame
 
- 134 prompt tokens processed: 1205.75 token/s
- 255 tokens generated: 128.65 token/s
+ 134 prompt tokens processed: 1274.07 token/s
+ 255 tokens generated: 134.46 token/s
 FIRST20_IDS: [14374, 576, 50769, 8445, 323, 279, 35027, 315, 279, 18265, 4337, 271, 785, 18484, 3493, 11, 35492, 553, 54105, 51586]
-RUN 0: prompt_tokens=134 new_tokens=256 ttft_ms=111.1 prefill_tok_s=1205.7 decode_tok_s=128.7 total_ms=2093.2
+RUN 0: prompt_tokens=134 new_tokens=256 ttft_ms=105.2 prefill_tok_s=1274.1 decode_tok_s=133.8 total_ms=2011.5
 ### The Printing Press and the Birth of the Modern World
 
 The printing press, invented by Johannes Gutenberg in the 15th century, revolutionized the way information was disseminated across Europe. This invention, which allowed for the mass production of books, marked a turning point in the history of science and technology. Between 1450 and 1650, the printing press played a pivotal role in shaping the course of European history, enabling the spread of knowledge, the rise of literacy, and the eventual influence of science and religion. This chapter will explore the technical aspects of the press, the economic impact of early print shops, the spread of literacy, the effects on the Reformation, the growth of scientific journals, and the reactions of governments and the church, all while providing concrete examples of cities, printers, and famous books.
@@ -29,10 +29,10 @@ The printing press, invented by Johannes Gutenberg in the 15th century, revoluti
 
 The printing press, as described in this chapter, was a complex mechanical invention that involved several key technical components. At its core, the press was a series of wooden blocks, each designed to be pressed against a type of parchment, such as vellum or sheepskin, to create a single sheet of printed paper. The press was constructed with a wooden frame, a wooden frame
 
- 134 prompt tokens processed: 1847.37 token/s
- 255 tokens generated: 128.89 token/s
+ 134 prompt tokens processed: 1828.63 token/s
+ 255 tokens generated: 132.49 token/s
 FIRST20_IDS: [14374, 576, 50769, 8445, 323, 279, 35027, 315, 279, 18265, 4337, 271, 785, 18484, 3493, 11, 35492, 553, 54105, 51586]
-RUN 1: prompt_tokens=134 new_tokens=256 ttft_ms=72.5 prefill_tok_s=1847.4 decode_tok_s=128.9 total_ms=2050.9
+RUN 1: prompt_tokens=134 new_tokens=256 ttft_ms=73.3 prefill_tok_s=1828.6 decode_tok_s=131.9 total_ms=2006.9
 ### The Printing Press and the Birth of the Modern World
 
 The printing press, invented by Johannes Gutenberg in the 15th century, revolutionized the way information was disseminated across Europe. This invention, which allowed for the mass production of books, marked a turning point in the history of science and technology. Between 1450 and 1650, the printing press played a pivotal role in shaping the course of European history, enabling the spread of knowledge, the rise of literacy, and the eventual influence of science and religion. This chapter will explore the technical aspects of the press, the economic impact of early print shops, the spread of literacy, the effects on the Reformation, the growth of scientific journals, and the reactions of governments and the church, all while providing concrete examples of cities, printers, and famous books.
@@ -41,10 +41,10 @@ The printing press, invented by Johannes Gutenberg in the 15th century, revoluti
 
 The printing press, as described in this chapter, was a complex mechanical invention that involved several key technical components. At its core, the press was a series of wooden blocks, each designed to be pressed against a type of parchment, such as vellum or sheepskin, to create a single sheet of printed paper. The press was constructed with a wooden frame, a wooden frame
 
- 134 prompt tokens processed: 1817.04 token/s
- 255 tokens generated: 128.19 token/s
+ 134 prompt tokens processed: 1838.56 token/s
+ 255 tokens generated: 132.55 token/s
 FIRST20_IDS: [14374, 576, 50769, 8445, 323, 279, 35027, 315, 279, 18265, 4337, 271, 785, 18484, 3493, 11, 35492, 553, 54105, 51586]
-RUN 2: prompt_tokens=134 new_tokens=256 ttft_ms=73.7 prefill_tok_s=1817.0 decode_tok_s=128.2 total_ms=2063.0
+RUN 2: prompt_tokens=134 new_tokens=256 ttft_ms=72.9 prefill_tok_s=1838.6 decode_tok_s=131.9 total_ms=2005.7
 ### The Printing Press and the Birth of the Modern World
 
 The printing press, invented by Johannes Gutenberg in the 15th century, revolutionized the way information was disseminated across Europe. This invention, which allowed for the mass production of books, marked a turning point in the history of science and technology. Between 1450 and 1650, the printing press played a pivotal role in shaping the course of European history, enabling the spread of knowledge, the rise of literacy, and the eventual influence of science and religion. This chapter will explore the technical aspects of the press, the economic impact of early print shops, the spread of literacy, the effects on the Reformation, the growth of scientific journals, and the reactions of governments and the church, all while providing concrete examples of cities, printers, and famous books.
@@ -53,7 +53,7 @@ The printing press, invented by Johannes Gutenberg in the 15th century, revoluti
 
 The printing press, as described in this chapter, was a complex mechanical invention that involved several key technical components. At its core, the press was a series of wooden blocks, each designed to be pressed against a type of parchment, such as vellum or sheepskin, to create a single sheet of printed paper. The press was constructed with a wooden frame, a wooden frame
 
- 134 prompt tokens processed: 1842.50 token/s
- 255 tokens generated: 122.78 token/s
+ 134 prompt tokens processed: 1821.34 token/s
+ 255 tokens generated: 133.66 token/s
 FIRST20_IDS: [14374, 576, 50769, 8445, 323, 279, 35027, 315, 279, 18265, 4337, 271, 785, 18484, 3493, 11, 35492, 553, 54105, 51586]
-RUN 3: prompt_tokens=134 new_tokens=256 ttft_ms=72.7 prefill_tok_s=1842.5 decode_tok_s=122.8 total_ms=2149.7
+RUN 3: prompt_tokens=134 new_tokens=256 ttft_ms=73.6 prefill_tok_s=1821.3 decode_tok_s=133.0 total_ms=1990.4

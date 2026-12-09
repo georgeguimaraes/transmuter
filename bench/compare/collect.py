@@ -30,9 +30,9 @@ TOKENIZER = HUB / "models--Qwen--Qwen3-0.6B/snapshots/c1899de289a04d12100db370d8
 
 FP16 = "ONNX fp16 (onnx-community model_fp16.onnx), f16 compute"
 Q4F16 = ("ONNX q4f16 (onnx-community model_q4f16.onnx): 196 MatMulNBits 4-bit, block 32, f16 scales, "
-         "kept packed for mx::quantized_matmul; embeddings and tied lm_head in f16; f16 activations")
+         "kept packed for mx::quantized_matmul, embeddings and tied lm_head in f16, f16 activations")
 Q4 = ("ONNX q4 (onnx-community model_q4.onnx): 196 MatMulNBits 4-bit, block 32, f32 scales, "
-      "kept packed for mx::quantized_matmul; embeddings and tied lm_head in f32; f32 activations")
+      "kept packed for mx::quantized_matmul, embeddings and tied lm_head in f32, f32 activations")
 ST = "safetensors Qwen/Qwen3-0.6B (stored bf16), loaded as f16"
 Q4K = ("GGUF Q4_K_M (unsloth/Qwen3-0.6B-GGUF): 168 Q4_K and 29 Q6_K tensors, token_embd Q6_K "
        "(tied lm_head), weights stay quantized")
@@ -138,6 +138,12 @@ def main():
     doc = {
         "benchmark": "Qwen3-0.6B, one stream, batch 1, greedy, 256 new tokens with no stop at eos, 1 warm-up and 3 measured runs",
         "prompt": "bench/compare/prompt_rendered.txt (Qwen3 chat template, enable_thinking false)",
+        "model_revisions": {
+            "onnx-community/Qwen3-0.6B-ONNX": "79346d370dfae34801d26993fda9ae2372900fd0",
+            "Qwen/Qwen3-0.6B": "c1899de289a04d12100db370d81485cdf75e47ca",
+            "unsloth/Qwen3-0.6B-GGUF": "50968a4468ef4233ed78cd7c3de230dd1d61a56b",
+        },
+        "mlx_linked_by_emlx": "0.32.4",
         "machine": env(log_dir),
         "results": results,
     }

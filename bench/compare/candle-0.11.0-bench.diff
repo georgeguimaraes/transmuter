@@ -1,5 +1,5 @@
 diff --git a/candle-examples/examples/quantized-qwen3/main.rs b/candle-examples/examples/quantized-qwen3/main.rs
-index 420d812..3a0d002 100644
+index 420d812..3767ec1 100644
 --- a/candle-examples/examples/quantized-qwen3/main.rs
 +++ b/candle-examples/examples/quantized-qwen3/main.rs
 @@ -95,6 +95,18 @@ struct Args {
@@ -45,7 +45,16 @@ index 420d812..3a0d002 100644
      let mut all_tokens = vec![];
  
      let mut logits_processor = {
-@@ -297,7 +317,7 @@ fn main() -> anyhow::Result<()> {
+@@ -245,7 +265,7 @@ fn main() -> anyhow::Result<()> {
+ 
+     let start_prompt_processing = std::time::Instant::now();
+ 
+-    let (prompt_dt, sampled, dt) = device.with_context(|| -> anyhow::Result<_> {
++    let (prompt_dt, sampled, dt, total_dt) = device.with_context(|| -> anyhow::Result<_> {
+         let mut next_token = if !args.split_prompt {
+             let input = Tensor::new(tokens, &device)?.unsqueeze(0)?;
+             let logits = model.forward(&input, 0)?;
+@@ -297,12 +317,12 @@ fn main() -> anyhow::Result<()> {
                  std::io::stdout().flush()?;
              }
              sampled += 1;
@@ -54,6 +63,12 @@ index 420d812..3a0d002 100644
                  break;
              };
          }
+ 
+-        Ok((prompt_dt, sampled, start_post_prompt.elapsed()))
++        Ok((prompt_dt, sampled, start_post_prompt.elapsed(), start_prompt_processing.elapsed()))
+     })?;
+ 
+     if let Some(rest) = tos.decode_rest().map_err(candle::Error::msg)? {
 @@ -319,5 +339,17 @@ fn main() -> anyhow::Result<()> {
          "{sampled:4} tokens generated: {:.2} token/s",
          sampled as f64 / dt.as_secs_f64(),
@@ -66,8 +81,8 @@ index 420d812..3a0d002 100644
 +        sampled + 1,
 +        first * 1000.0,
 +        tokens.len() as f64 / first,
-+        sampled as f64 / dt.as_secs_f64(),
-+        (first + dt.as_secs_f64()) * 1000.0,
++        sampled as f64 / (total_dt.as_secs_f64() - first),
++        total_dt.as_secs_f64() * 1000.0,
 +    );
 +    }
      Ok(())

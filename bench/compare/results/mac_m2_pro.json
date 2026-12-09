@@ -1,12 +1,18 @@
 {
   "benchmark": "Qwen3-0.6B, one stream, batch 1, greedy, 256 new tokens with no stop at eos, 1 warm-up and 3 measured runs",
   "prompt": "bench/compare/prompt_rendered.txt (Qwen3 chat template, enable_thinking false)",
+  "model_revisions": {
+    "onnx-community/Qwen3-0.6B-ONNX": "79346d370dfae34801d26993fda9ae2372900fd0",
+    "Qwen/Qwen3-0.6B": "c1899de289a04d12100db370d81485cdf75e47ca",
+    "unsloth/Qwen3-0.6B-GGUF": "50968a4468ef4233ed78cd7c3de230dd1d61a56b"
+  },
+  "mlx_linked_by_emlx": "0.32.4",
   "machine": {
-    "date": "2026-12-09T22:47:09Z",
+    "date": "2026-12-09T22:55:47Z",
     "chip": "Apple M2 Pro",
     "memory_gb": "16",
     "macos": "27.2.1 (26B131)",
-    "transmuter_commit": "fd53a68e24227fe7c32fb6c10251d93367c2a65d",
+    "transmuter_commit": "a91318f666bdb1c94826651237904ef293108c53",
     "elixir": "1.20.5",
     "otp": "29",
     "nx": "1.1.0",
@@ -181,7 +187,7 @@
       "id": "transmuter_q4f16_k1",
       "engine": "Transmuter (EMLX GPU)",
       "mode": "Generation API, decode_steps 1",
-      "format": "ONNX q4f16 (onnx-community model_q4f16.onnx): 196 MatMulNBits 4-bit, block 32, f16 scales, kept packed for mx::quantized_matmul; embeddings and tied lm_head in f16; f16 activations",
+      "format": "ONNX q4f16 (onnx-community model_q4f16.onnx): 196 MatMulNBits 4-bit, block 32, f16 scales, kept packed for mx::quantized_matmul, embeddings and tied lm_head in f16, f16 activations",
       "valid": true,
       "problems": [],
       "prompt_tokens": 134,
@@ -261,7 +267,7 @@
       "id": "transmuter_q4f16_k8",
       "engine": "Transmuter (EMLX GPU)",
       "mode": "Generation API, decode_steps 8",
-      "format": "ONNX q4f16 (onnx-community model_q4f16.onnx): 196 MatMulNBits 4-bit, block 32, f16 scales, kept packed for mx::quantized_matmul; embeddings and tied lm_head in f16; f16 activations",
+      "format": "ONNX q4f16 (onnx-community model_q4f16.onnx): 196 MatMulNBits 4-bit, block 32, f16 scales, kept packed for mx::quantized_matmul, embeddings and tied lm_head in f16, f16 activations",
       "valid": false,
       "problems": [
         "no measured runs in the log"
@@ -276,7 +282,7 @@
       "id": "transmuter_q4_k1",
       "engine": "Transmuter (EMLX GPU)",
       "mode": "Generation API, decode_steps 1",
-      "format": "ONNX q4 (onnx-community model_q4.onnx): 196 MatMulNBits 4-bit, block 32, f32 scales, kept packed for mx::quantized_matmul; embeddings and tied lm_head in f32; f32 activations",
+      "format": "ONNX q4 (onnx-community model_q4.onnx): 196 MatMulNBits 4-bit, block 32, f32 scales, kept packed for mx::quantized_matmul, embeddings and tied lm_head in f32, f32 activations",
       "valid": true,
       "problems": [],
       "prompt_tokens": 134,
@@ -356,7 +362,7 @@
       "id": "transmuter_q4_k8",
       "engine": "Transmuter (EMLX GPU)",
       "mode": "Generation API, decode_steps 8",
-      "format": "ONNX q4 (onnx-community model_q4.onnx): 196 MatMulNBits 4-bit, block 32, f32 scales, kept packed for mx::quantized_matmul; embeddings and tied lm_head in f32; f32 activations",
+      "format": "ONNX q4 (onnx-community model_q4.onnx): 196 MatMulNBits 4-bit, block 32, f32 scales, kept packed for mx::quantized_matmul, embeddings and tied lm_head in f32, f32 activations",
       "valid": false,
       "problems": [
         "no measured runs in the log"
@@ -456,44 +462,44 @@
       ],
       "measured_runs": 3,
       "ttft_ms": {
-        "median": 72.7,
-        "min": 72.5,
-        "max": 73.7,
+        "median": 73.3,
+        "min": 72.9,
+        "max": 73.6,
         "values": [
-          72.5,
-          73.7,
-          72.7
+          73.3,
+          72.9,
+          73.6
         ]
       },
       "decode_tok_s": {
-        "median": 128.2,
-        "min": 122.8,
-        "max": 128.9,
+        "median": 131.9,
+        "min": 131.9,
+        "max": 133.0,
         "values": [
-          128.9,
-          128.2,
-          122.8
+          131.9,
+          131.9,
+          133.0
         ]
       },
       "total_ms": {
-        "median": 2063.0,
-        "min": 2050.9,
-        "max": 2149.7,
+        "median": 2005.7,
+        "min": 1990.4,
+        "max": 2006.9,
         "values": [
-          2050.9,
-          2063.0,
-          2149.7
+          2006.9,
+          2005.7,
+          1990.4
         ]
       },
       "warmup": {
         "prompt_tokens": 134.0,
         "new_tokens": 256.0,
-        "ttft_ms": 111.1,
-        "prefill_tok_s": 1205.7,
-        "decode_tok_s": 128.7,
-        "total_ms": 2093.2
+        "ttft_ms": 105.2,
+        "prefill_tok_s": 1274.1,
+        "decode_tok_s": 133.8,
+        "total_ms": 2011.5
       },
-      "load": "loaded 310 tensors (390.75MB) in 0.41s",
+      "load": "loaded 310 tensors (390.75MB) in 0.40s",
       "FIRST20_IDS": [
         14374,
         576,
@@ -517,7 +523,7 @@
         51586
       ],
       "FIRST20_TEXT": "'### The Printing Press and the Birth of the Modern World\\n\\nThe printing press, invented by Johannes Gutenberg'",
-      "uptime_before": "19:43  up 2 days, 10:46, 3 users, load averages: 2.92 3.10 3.35"
+      "uptime_before": "19:55  up 2 days, 10:59, 3 users, load averages: 4.03 4.23 4.00"
     },
     {
       "id": "candle_gguf_Q8_0",
@@ -532,44 +538,44 @@
       ],
       "measured_runs": 3,
       "ttft_ms": {
-        "median": 67.2,
+        "median": 67.7,
         "min": 66.6,
-        "max": 67.3,
+        "max": 72.7,
         "values": [
-          67.3,
+          67.7,
           66.6,
-          67.2
+          72.7
         ]
       },
       "decode_tok_s": {
-        "median": 124.1,
-        "min": 124.1,
-        "max": 124.2,
+        "median": 125.1,
+        "min": 113.8,
+        "max": 126.9,
         "values": [
-          124.1,
-          124.1,
-          124.2
+          126.9,
+          125.1,
+          113.8
         ]
       },
       "total_ms": {
-        "median": 2121.3,
-        "min": 2121.0,
-        "max": 2121.7,
+        "median": 2105.0,
+        "min": 2077.0,
+        "max": 2314.0,
         "values": [
-          2121.3,
-          2121.7,
-          2121.0
+          2077.0,
+          2105.0,
+          2314.0
         ]
       },
       "warmup": {
         "prompt_tokens": 134.0,
         "new_tokens": 256.0,
-        "ttft_ms": 85.5,
-        "prefill_tok_s": 1566.7,
-        "decode_tok_s": 124.7,
-        "total_ms": 2130.2
+        "ttft_ms": 84.1,
+        "prefill_tok_s": 1592.4,
+        "decode_tok_s": 127.5,
+        "total_ms": 2083.7
       },
-      "load": "loaded 310 tensors (633.50MB) in 0.41s",
+      "load": "loaded 310 tensors (633.50MB) in 0.40s",
       "FIRST20_IDS": [
         14374,
         576,
@@ -593,7 +599,7 @@
         20
       ],
       "FIRST20_TEXT": "'### The Printing Press and the Transformation of Europe Between 1450 and 165'",
-      "uptime_before": "19:43  up 2 days, 10:47, 3 users, load averages: 3.01 3.12 3.35"
+      "uptime_before": "19:55  up 2 days, 10:59, 3 users, load averages: 3.80 4.17 3.99"
     },
     {
       "id": "mistralrs_f16",
