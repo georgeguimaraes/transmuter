@@ -1318,6 +1318,53 @@ defmodule Transmuter.GenerationTest do
     end
   end
 
+  # With shared prefixes, the paged cache keeps one copy of the blocks of a prompt start. Two
+  # prompts start with the same 64 tokens, 4 whole blocks. The second one joins after the
+  # first one ran, takes its 4 blocks with a second reference, and runs only its other tokens.
+  # Then, in a pool of 13 blocks, the first row ends and leaves its whole blocks cached, and two
+  # other prompts need more blocks than are free, so they take the cached blocks that no row
+  # reads. Each row gives the tokens and the log-probabilities of its prompt alone.
+  @tag ci_partition: 7
+  test "the paged cache shares the blocks of a prompt start and evicts the cached ones" do
+    opts = [outputs: &Generation.outputs/1, variant: :fp32] ++ @opts
+    source = {:hf, "HuggingFaceTB/SmolLM2-135M-Instruct"}
+    {repo, model, _tokenizer} = Transmuter.Serving.load!(source, opts, :fp32)
+    repo = %{repo | generation_config: %{"eos_token_id" => -1}}
+    prompt = fn n, k -> for i <- 1..n, do: rem(i * 37 + k * 101, 49_000) + 100 end
+    system = prompt.(64, 9)
+    prompts = [system ++ prompt.(20, 1), system ++ prompt.(30, 2), prompt.(70, 3), prompt.(75, 4)]
+    base = [strategy: :greedy, max_new_tokens: 12, token_logprobs: true]
+    single = Generation.compile(Generation.context(repo, model, base), 1, @opts[:defn_options])
+    alone = &(single |> Generation.generate([&1], [0]) |> hd())
+    ctx = Generation.context(repo, model, [kv_cache: :paged] ++ base)
+    ctx = Map.merge(ctx, %{prefix_rows: 64, pool_blocks: 13})
+    ctx = Generation.compile(ctx, 2, @opts[:defn_options])
+    request = &%{row: &1, prompt: Enum.at(prompts, &2), seed: 0, budget: 12}
+
+    group = Generation.admit(ctx, Generation.open(ctx, 2), [request.(0, 0)])
+    group = Generation.next(ctx, group)
+    group = Generation.admit(ctx, group, [request.(1, 1)])
+    [first, second] = group.state.blocks
+    assert {Enum.at(group.state.lengths, 1), Enum.take(second, 4)} == {64, Enum.take(first, 4)}
+    assert Enum.map(Enum.take(first, 4), &group.state.shared.refs[&1]) == [2, 2, 2, 2]
+    group = run_until(ctx, group, &Enum.all?(&1.done))
+    shared = for row <- 0..1, do: {Generation.row_tokens(group, row), row}
+
+    group = Generation.admit(ctx, group, [request.(0, 2), request.(1, 3)])
+    group = run_until(ctx, group, &Enum.all?(&1.done))
+    evicted = for row <- 0..1, do: {Generation.row_tokens(group, row), row + 2}
+
+    for {tokens, i} <- shared ++ evicted do
+      expected = alone.(Enum.at(prompts, i))
+      assert Enum.map(tokens, &hd/1) == Enum.map(expected, &hd/1), inspect(i)
+
+      for {[_id, a], [_id2, b]} <- Enum.zip(tokens, expected),
+          do: assert_in_delta(a, b, 1.0e-4, inspect(i))
+    end
+
+    Generation.finish(group)
+  end
+
   # A decode loop runs up to 4 steps in one call, and stops each row in the graph at an eos
   # token or at its budget. The rows get their first tokens in calls of 1, 2 and 4 steps, one
   # row stops at an eos token inside a call, and 10 new tokens are not a multiple of 4. The

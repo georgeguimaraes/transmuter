@@ -1871,7 +1871,25 @@ defmodule Transmuter.Generation do
       raise ArgumentError, "a group needs a context from compile/3, got a context of context/4"
     end
 
-    state = initial_state(ctx, rows, capacity(ctx, length))
+    open_state(ctx, rows, length, initial_state(ctx, rows, capacity(ctx, length)))
+  end
+
+  @doc false
+  # A group of empty rows, as open/3, that keeps the pool of the paged cache of `group`, with
+  # its cached blocks of shared prefixes (see "Prefixes"), after all rows of `group` gave their
+  # blocks back. The other tensors of `group` are freed.
+  def reopen(ctx, group) do
+    rows = length(group.done)
+    old = free_blocks(group.state, Enum.to_list(0..(rows - 1)))
+    state = initial_state(ctx, rows, capacity(ctx, @capacity_margin), 1)
+    release(Map.values(state.cache), [])
+    shared = %{old.shared | registered: List.duplicate(0, rows)}
+    state = %{state | cache: old.cache, free: old.free, shared: shared}
+    finish(%{group | state: %{group.state | cache: %{}}})
+    open_state(ctx, rows, @capacity_margin, state)
+  end
+
+  defp open_state(ctx, rows, length, state) do
     zeros = &Nx.broadcast(Nx.tensor(0, type: &1, backend: ctx.backend), &2)
 
     state = %{
@@ -1944,6 +1962,8 @@ defmodule Transmuter.Generation do
 
   defp admit_joining(ctx, group, requests, inputs) do
     {features, cursors} = join_features(ctx, group, requests)
+    group = %{group | state: free_blocks(group.state, Enum.map(requests, & &1.row))}
+    requests = Enum.map(requests, &with_shared_prefix(ctx, group.state, &1))
 
     left =
       Enum.reduce(requests, group.left, fn request, left ->
@@ -2027,10 +2047,12 @@ defmodule Transmuter.Generation do
   defp paged?(ctx), do: Map.get(ctx, :kv_cache) == :paged
 
   # The blocks of the pool of a group of `rows` rows: ctx.pool_blocks, which a server takes from
-  # its device memory, else the blocks of each row at the largest capacity and the scratch block.
+  # its device memory, else the blocks of each row at the largest capacity, the blocks of
+  # ctx.prefix_rows rows of cached prefixes and the scratch block.
   defp pool_blocks(ctx, rows) do
     ctx.pool_blocks ||
-      rows * blocks_for(ctx.max_capacity || @default_paged_capacity) + 1
+      rows * blocks_for(ctx.max_capacity || @default_paged_capacity) +
+        blocks_for(Map.get(ctx, :prefix_rows, 0)) + 1
   end
 
   # The rows of cache that the graph sees on axis 2 of its past: the capacity of the buffers, or
@@ -2046,38 +2068,183 @@ defmodule Transmuter.Generation do
   # them.
   defp allocate_blocks(ctx, state, ends) do
     if paged?(ctx) do
-      {blocks, free} =
-        Enum.map_reduce(Enum.zip(state.blocks, ends), state.free, fn {blocks, rows}, free ->
-          missing = blocks_for(rows) - length(blocks)
+      {blocks, state} =
+        Enum.map_reduce(Enum.zip(state.blocks, ends), state, fn {blocks, rows}, state ->
+          missing = max(blocks_for(rows) - length(blocks), 0)
 
-          if missing > length(free) do
-            raise ArgumentError,
-                  "the paged cache has #{length(free)} free blocks, and a row needs #{missing} more"
-          end
+          {taken, state} =
+            Enum.map_reduce(List.duplicate(nil, missing), state, fn _, state ->
+              take_block(state)
+            end)
 
-          {taken, free} = Enum.split(free, max(missing, 0))
-          {blocks ++ taken, free}
+          {blocks ++ taken, state}
         end)
 
-      %{state | blocks: blocks, free: free}
+      %{state | blocks: blocks}
     else
       state
     end
   end
 
-  # The rows of `rows` give their blocks back to the pool.
+  # A free block for a row, with one reference: from the free blocks, else the cached block of a
+  # shared prefix (see "Prefixes") that no row reads, has no cached block after it and was read
+  # the longest time ago.
+  defp take_block(state = %{free: [block | free]}),
+    do: {block, %{state | free: free, shared: put_in(state.shared, [:refs, block], 1)}}
+
+  defp take_block(state = %{shared: shared}) do
+    evictable =
+      for {block, %{children: 0, used: used}} <- shared.cached,
+          Map.get(shared.refs, block, 0) == 0,
+          do: {used, block}
+
+    if evictable == [] do
+      raise ArgumentError, "the paged cache has no free block for a row"
+    end
+
+    {_used, block} = Enum.min(evictable)
+    entry = shared.cached[block]
+    cached = Map.delete(shared.cached, block)
+
+    cached =
+      if Map.has_key?(cached, entry.parent),
+        do: update_in(cached[entry.parent].children, &(&1 - 1)),
+        else: cached
+
+    shared = %{shared | cached: cached, index: Map.delete(shared.index, entry.key)}
+    {block, %{state | shared: put_in(shared.refs[block], 1)}}
+  end
+
+  # The rows of `rows` give their blocks back: each block loses a reference, and a block that no
+  # row reads goes back to the free blocks, unless it is the cached block of a shared prefix.
   defp free_blocks(state, rows) do
     rows = MapSet.new(rows)
 
-    {blocks, freed} =
+    {blocks, dropped} =
       state.blocks
       |> Enum.with_index()
-      |> Enum.map_reduce([], fn {blocks, row}, freed ->
-        if row in rows, do: {[], blocks ++ freed}, else: {blocks, freed}
+      |> Enum.map_reduce([], fn {blocks, row}, dropped ->
+        if row in rows, do: {[], blocks ++ dropped}, else: {blocks, dropped}
       end)
 
-    %{state | blocks: blocks, free: freed ++ state.free}
+    registered =
+      Enum.with_index(state.shared.registered, fn count, row ->
+        if row in rows, do: 0, else: count
+      end)
+
+    {refs, freed} =
+      Enum.reduce(dropped, {state.shared.refs, []}, fn block, {refs, freed} ->
+        case Map.get(refs, block, 1) - 1 do
+          0 ->
+            refs = Map.delete(refs, block)
+            {refs, if(Map.has_key?(state.shared.cached, block), do: freed, else: [block | freed])}
+
+          count ->
+            {Map.put(refs, block, count), freed}
+        end
+      end)
+
+    shared = %{state.shared | refs: refs, registered: registered}
+    %{state | blocks: blocks, free: freed ++ state.free, shared: shared}
   end
+
+  # With shared prefixes (ctx.prefix_rows above 0), each whole block of a row that its steps wrote
+  # goes into the index of cached blocks, keyed on the block before it and the tokens of the
+  # block, so a block matches only after the same tokens (see "Prefixes"). A block whose key
+  # the index has from another row stays the block of its row alone, and so do the blocks after
+  # it.
+  defp register_blocks(ctx, group = %{state: state}) do
+    if share?(ctx) do
+      rows =
+        Enum.zip([
+          state.blocks,
+          state.lengths,
+          state.shared.registered,
+          group.prompts,
+          group.ids
+        ])
+
+      {registered, shared} =
+        rows
+        |> Enum.map_reduce(state.shared, &register_row/2)
+
+      %{group | state: %{state | shared: %{shared | registered: registered}}}
+    else
+      group
+    end
+  end
+
+  # The whole blocks of one row after the `from` blocks that it registered.
+  defp register_row({blocks, rows, from, prompt, ids}, shared) do
+    tokens = prompt ++ Enum.reverse(ids)
+
+    Enum.reduce(from..(div(rows, @block_size) - 1)//1, {from, shared}, fn k, {count, shared} ->
+      if count < k, do: {count, shared}, else: register_block(shared, blocks, tokens, k, count)
+    end)
+  end
+
+  defp register_block(shared, blocks, tokens, k, count) do
+    parent = if k == 0, do: 0, else: Enum.at(blocks, k - 1)
+    key = {parent, Enum.slice(tokens, k * @block_size, @block_size)}
+    block = Enum.at(blocks, k)
+
+    cond do
+      Map.has_key?(shared.cached, block) ->
+        {count + 1, shared}
+
+      Map.has_key?(shared.index, key) ->
+        {count, shared}
+
+      true ->
+        entry = %{key: key, parent: parent, children: 0, used: shared.clock}
+        cached = Map.put(shared.cached, block, entry)
+
+        cached =
+          if Map.has_key?(cached, parent),
+            do: update_in(cached[parent].children, &(&1 + 1)),
+            else: cached
+
+        {count + 1, %{shared | cached: cached, index: Map.put(shared.index, key, block)}}
+    end
+  end
+
+  # The cached blocks of the longest shared prefix of `prompt`: its whole blocks before its last
+  # token, each after the block before it with the same tokens.
+  defp shared_prefix(shared, prompt) do
+    prompt
+    |> Enum.take(length(prompt) - 1)
+    |> Enum.chunk_every(@block_size, @block_size, :discard)
+    |> Enum.reduce_while({0, []}, fn tokens, {parent, found} ->
+      case shared.index[{parent, tokens}] do
+        nil -> {:halt, {parent, found}}
+        block -> {:cont, {block, [block | found]}}
+      end
+    end)
+    |> elem(1)
+    |> Enum.reverse()
+  end
+
+  # A request of a group with shared prefixes takes the cached blocks of its prompt as its
+  # stored prefix (see copy_prefixes/3). A request with image features or encoder outputs has
+  # none, because its tokens do not show them.
+  defp with_shared_prefix(ctx, state, request) do
+    blocks =
+      if share?(ctx) and request[:features] == nil and Map.get(request, :inputs, %{}) == %{},
+        do: shared_prefix(state.shared, request.prompt),
+        else: []
+
+    if blocks == [],
+      do: request,
+      else: Map.put(request, :prefix, %{blocks: blocks, size: length(blocks) * @block_size})
+  end
+
+  defp share?(ctx), do: paged?(ctx) and Map.get(ctx, :prefix_rows, 0) > 0
+
+  @doc false
+  # The tokens of the shared prefix that `request` takes when it joins `group` (see
+  # with_shared_prefix/3).
+  def shared_tokens(ctx, group, request),
+    do: get_in(with_shared_prefix(ctx, group.state, request), [:prefix, :size]) || 0
 
   # The block table of a step, {rows, capacity / @block_size}: the blocks of each row, then the
   # scratch block.
@@ -2095,10 +2262,13 @@ defmodule Transmuter.Generation do
   # reaches its budget before the last step of the call, and its row of the group is free at
   # the end of that step.
   def next(ctx, group, steps \\ 1) do
-    case loop_count(ctx, group, steps) do
-      nil -> select(ctx, advance(ctx, group))
-      k -> next_steps(ctx, group, k)
-    end
+    group =
+      case loop_count(ctx, group, steps) do
+        nil -> select(ctx, advance(ctx, group))
+        k -> next_steps(ctx, group, k)
+      end
+
+    register_blocks(ctx, group)
   end
 
   defp loop_count(%{run_steps: loops}, group, steps) when steps > 1 and loops != nil do
@@ -2128,7 +2298,7 @@ defmodule Transmuter.Generation do
   # The decode loop of compile_loop/4 in one call. The host then reads the tokens of each
   # step and does the work of step/5 and select/2 for each step in order.
   defp next_steps(ctx, group, k) do
-    group = fit(ctx, drop_ended(group), k)
+    group = fit(ctx, drop_ended(register_blocks(ctx, group)), k)
     state = group.state
     {parts, _left, 1} = next_parts(ctx, group)
     counts = Enum.map(parts, &length/1)
@@ -2202,9 +2372,6 @@ defmodule Transmuter.Generation do
     cond do
       reason = cannot_join(ctx) ->
         reason
-
-      paged?(ctx) ->
-        "kv_cache: :paged keeps no store of prefixes yet"
 
       merged?(ctx) ->
         "a merged decoder runs the first part of a prompt on its branch without cache"
@@ -2870,9 +3037,7 @@ defmodule Transmuter.Generation do
   # group, which then moves after them, as after a prompt part. The buffers first make room for
   # them (see fit/3), so a growth or a compaction does not move rows that hold no values yet.
   defp copy_prefixes(group, ctx, requests) do
-    if paged?(ctx) and Enum.any?(requests, &Map.has_key?(&1, :prefix)) do
-      raise ArgumentError, "stored prefixes do not run with kv_cache: :paged yet"
-    end
+    group = share_prefixes(group, requests)
 
     for request = %{prefix: %{store: store, slot: slot, size: size}} <- requests,
         reduce: group do
@@ -2890,6 +3055,32 @@ defmodule Transmuter.Generation do
             lengths: List.replace_at(state.lengths, request.row, size),
             valid: List.replace_at(state.valid, request.row, [{column, size}]),
             used: max(state.used, column + size)
+        }
+
+        %{group | state: state}
+    end
+  end
+
+  # A row of the paged cache starts with the cached blocks of its shared prefix, which gain a
+  # reference, and runs the rest of its prompt.
+  defp share_prefixes(group, requests) do
+    for %{row: row, prefix: %{blocks: blocks, size: size}} <- requests,
+        reduce: group do
+      group = %{state: state = %{shared: shared}} ->
+        refs =
+          Enum.reduce(blocks, shared.refs, fn b, refs -> Map.update(refs, b, 1, &(&1 + 1)) end)
+
+        clock = shared.clock + 1
+        cached = Enum.reduce(blocks, shared.cached, &put_in(&2[&1].used, clock))
+        registered = List.replace_at(shared.registered, row, length(blocks))
+        shared = %{shared | refs: refs, cached: cached, clock: clock, registered: registered}
+
+        state = %{
+          state
+          | blocks: List.replace_at(state.blocks, row, blocks),
+            lengths: List.replace_at(state.lengths, row, size),
+            valid: List.replace_at(state.valid, row, [{0, size}]),
+            shared: shared
         }
 
         %{group | state: state}
@@ -3560,6 +3751,7 @@ defmodule Transmuter.Generation do
   # tokens of each prompt, and each row that the first step writes. Then the first step after an
   # admission does not move the buffers. advance/2 calls it before each later step.
   defp fit_next(ctx, group) do
+    group = register_blocks(ctx, group)
     group = if ctx.mode == :in_place, do: drop_ended(group), else: group
     {_parts, _left, shape} = next_parts(ctx, group)
     longest = Enum.max(group.state.lengths)
@@ -3781,6 +3973,13 @@ defmodule Transmuter.Generation do
       encoder_capacity: 0,
       blocks: List.duplicate([], batch_size),
       free: if(paged?, do: Enum.to_list(1..(blocks - 1)//1), else: []),
+      shared: %{
+        refs: %{},
+        index: %{},
+        cached: %{},
+        clock: 0,
+        registered: List.duplicate(0, batch_size)
+      },
       selected: nil,
       seen: nil,
       history: nil,
@@ -4252,8 +4451,9 @@ defmodule Transmuter.Generation do
   # takes the device memory that is left at 95% of the limit after the tokens of the rows at the
   # largest capacity and the larger of the temporary buffers of the widest step and the dense
   # copy of the keys and values of one layer that the gather of the blocks makes. The pool has
-  # at most the blocks of each row at the largest capacity and the scratch block, which is also
-  # the pool without a limit: the rows cannot use more blocks.
+  # at most the blocks of each row at the largest capacity, the blocks of the cached prefixes
+  # and the scratch block, which is also the pool without a limit: the rows cannot use more
+  # blocks.
   def pool_blocks(ctx, rows, _live, nil), do: pool_blocks(ctx, rows)
 
   def pool_blocks(ctx, rows, live, limit) do
@@ -4284,21 +4484,42 @@ defmodule Transmuter.Generation do
   end
 
   @doc false
-  # The blocks of the paged cache that the rows of `group` reserve with `requests` admitted:
-  # the blocks of the rows that each row can write until it ends, its rows, the tokens of its
-  # prompt that are left and the new tokens of its budget (see paged/3).
-  def blocks_needed(ctx, group, requests) do
-    group = reset_rows(group, requests)
-    left = Enum.reduce(requests, group.left, &List.replace_at(&2, &1.row, &1.prompt))
+  # Whether the paged cache holds `requests` with the rows of `group` (see paged/3): each row
+  # reserves the blocks of the rows that it can write until it ends, its rows, the tokens of its
+  # prompt that are left and the new tokens of its budget, less the blocks that it has, or for a
+  # request the cached blocks of its shared prefix. The free blocks and the cached blocks that no
+  # row reads, which a row can take (see take_block/1), must hold them. Other caches hold any
+  # request.
+  def blocks_fit?(ctx, group, requests) do
+    if paged?(ctx) do
+      state = free_blocks(group.state, Enum.map(requests, & &1.row))
+      requests = Enum.map(requests, &with_shared_prefix(ctx, state, &1))
+      taken = MapSet.new(requests, & &1.row)
+      held = &(get_in(&1, [:prefix, :blocks]) || [])
 
-    [group.state.lengths, left, group.done, group.budgets, group.ids]
-    |> Enum.zip_with(fn [rows, left, done?, budget, ids] ->
-      if done?,
-        do: 0,
-        else: blocks_for(rows + length(left) + budget - length(ids))
-    end)
-    |> Enum.sum()
-    |> then(&if(paged?(ctx), do: &1, else: 0))
+      running =
+        for {{blocks, rows, left, done?, budget, ids}, row} <-
+              Enum.with_index(
+                Enum.zip([
+                  state.blocks,
+                  state.lengths,
+                  group.left,
+                  group.done,
+                  group.budgets,
+                  group.ids
+                ])
+              ),
+            not done? and row not in taken,
+            do: blocks_for(rows + length(left) + budget - length(ids)) - length(blocks)
+
+      new = for r <- requests, do: blocks_for(length(r.prompt) + r.budget) - length(held.(r))
+      refs = state.shared.refs
+      idle = for {block, _entry} <- state.shared.cached, Map.get(refs, block, 0) == 0, do: block
+      reused = MapSet.intersection(MapSet.new(idle), MapSet.new(Enum.flat_map(requests, held)))
+      Enum.sum(running ++ new) <= length(state.free) + length(idle) - MapSet.size(reused)
+    else
+      true
+    end
   end
 
   @doc false

@@ -301,6 +301,37 @@ defmodule Transmuter.ContinuousBatchingTest do
     :telemetry.detach(id)
   end
 
+  # With kv_cache: :paged and :prefix_cache, the server shares the cached blocks of a prompt
+  # start in its pool, with no store. The second chat starts with the whole blocks of 16 tokens
+  # of the system prompt of the first chat, takes them with no copy, and runs only the rest of
+  # its prompt. Each chat gives the text that it gives alone.
+  @tag ci_partition: 7
+  test "a paged server shares the blocks of the system prompt of an earlier chat" do
+    source = {:hf, "HuggingFaceTB/SmolLM2-135M-Instruct"}
+    opts = [strategy: :greedy, max_new_tokens: 16] ++ @opts
+
+    chats =
+      for question <- ["Where is the museum?", "When is the entry free?"] do
+        %{messages: [%{role: "system", content: @museum}, %{role: "user", content: question}]}
+      end
+
+    server = start_supervised!({ContinuousBatching, [source: source, slots: 2] ++ opts})
+    alone = for chat <- chats, do: ContinuousBatching.run(server, chat)
+    stop_supervised!(ContinuousBatching)
+
+    spec = [source: source, slots: 2, prefix_cache: 512, kv_cache: :paged] ++ opts
+    server = start_supervised!({ContinuousBatching, spec})
+    first = ContinuousBatching.run(server, hd(chats))
+
+    {second, steps} =
+      step_events(server, fn -> ContinuousBatching.run(server, List.last(chats)) end)
+
+    stop_supervised!(ContinuousBatching)
+    assert [first, second] == alone
+    assert [tokens] = for(%{admitted: 1, prefix_tokens: tokens} <- steps, do: tokens)
+    assert tokens >= 64 and rem(tokens, 16) == 0
+  end
+
   # The two chats share a system prompt of more than 64 tokens. The first one stores the whole
   # blocks of its prompt, and the second one reuses the first block: its prompt runs in one
   # step of 64 tokens or fewer, against two without the store. Each chat gives the text of a

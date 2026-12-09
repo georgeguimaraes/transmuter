@@ -44,7 +44,7 @@ defmodule Transmuter.ContinuousBatching do
 
     * `:capacity_costs` - fixed costs for the shrink of the buffers: `%{slope: ms, per_row: ms}`, the time that one row of capacity adds to a decode step and the time of a move for each row that it copies. The default is `nil`: the server measures them (see `Transmuter.ContinuousBatching.Costs`).
 
-    * `:kv_cache` - `:contiguous` (the default) gives each row a buffer of the capacity of the group. `:paged`, for a decoder in `:in_place`, keeps the cache of all rows in one pool of blocks of 16 rows, which takes the device memory that is left after the rows of the largest `:capacity`, up to the blocks of all rows at that capacity, and gives each row the blocks of its rows (see "Batches" in `Transmuter.Generation`). A request waits until the pool has the blocks of its prompt and its `max_new_tokens`. The attention gathers the blocks of each row into one buffer first, so a decode step takes about twice the time of the contiguous cache: 36 ms against 18 ms for 64 rows of Qwen3-0.6B fp16 on an RTX 3060. The paged cache pays when the device memory, not the time of a step, limits the rows. It does not work with `:prefix_cache` yet.
+    * `:kv_cache` - `:contiguous` (the default) gives each row a buffer of the capacity of the group. `:paged`, for a decoder in `:in_place`, keeps the cache of all rows in one pool of blocks of 16 rows, which takes the device memory that is left after the rows of the largest `:capacity`, up to the blocks of all rows at that capacity, and gives each row the blocks of its rows (see "Batches" in `Transmuter.Generation`). A request waits until the pool has the blocks of its prompt and its `max_new_tokens`. The attention gathers the blocks of each row into one buffer first, so a decode step takes about twice the time of the contiguous cache: 36 ms against 18 ms for 64 rows of Qwen3-0.6B fp16 on an RTX 3060. The paged cache pays when the device memory, not the time of a step, limits the rows. With `:prefix_cache`, its rows share the blocks of a prompt start in the pool (see "Prefix cache").
 
     * `:ragged_prompts` - when `true`, the prompts of new requests run in the steps of the rows that run, in chunks of at most 256 tokens, for a decoder in `:in_place` whose graph allows it (see "Batches" in `Transmuter.Generation`). Otherwise they run in steps of all rows. The default is `true`.
 
@@ -116,6 +116,8 @@ defmodule Transmuter.ContinuousBatching do
 
   The key of each block is a hash of the hash of the block before it and the tokens of the block, so a block matches only after the same tokens. The server also keeps the tokens of each stored block and compares them on a hit, so a collision of hashes cannot give the keys and values of other tokens. A request with image features or encoder outputs does not use the store, because its tokens do not show them. The server raises at the start for a decoder whose rows cannot reuse a prefix (see "Prefixes" in `Transmuter.Generation`). The store is on the device before the server chooses its capacity, so the capacity counts its bytes. With greedy selection, a request gives the text that it gives without the store, as for any other order of the steps.
 
+  With `kv_cache: :paged`, the server keeps no store. Each whole block of 16 tokens that a row writes goes into an index, keyed on the block before it and the tokens of the block, and stays in the pool after its row ends. The pool has room for the cached blocks of `:prefix_cache` rows beyond the blocks of the rows at the largest capacity, when the device memory holds them. A request takes the cached blocks of its prompt start with no copy, and each block has a count of the rows that read it. A row that needs a block when no block is free takes the cached block that no row reads, has no cached block after it and was read the longest time ago.
+
   ## Telemetry
 
   The server emits events for its start, for each step and for each request, with the time to the first token, the time per output token, the tokens and the use of the KV cache. A full queue emits `[:transmuter, :continuous_batching, :refuse]`, and a request that fails before it runs emits `[:transmuter, :continuous_batching, :request, :exception]`. All values are on the host, so the events add no wait for the device. See "Continuous batching events" in `Transmuter.Telemetry`.
@@ -178,6 +180,12 @@ defmodule Transmuter.ContinuousBatching do
     end
 
     prefix_slots = prefix_slots!(ctx, opts[:prefix_cache])
+
+    # A paged cache shares the blocks of prefixes in its pool, with no store (see "Prefix cache").
+    {ctx, prefix_slots} =
+      if ctx.kv_cache == :paged,
+        do: {Map.put(ctx, :prefix_rows, opts[:prefix_cache]), 0},
+        else: {ctx, prefix_slots}
 
     # Without :capacity, init/1 takes the capacity up to this one that fits the device memory.
     capacity = opts[:capacity] || @default_capacity
@@ -962,9 +970,16 @@ defmodule Transmuter.ContinuousBatching do
 
   # A group without running rows starts again: the next requests write the cache from its
   # first row, and the buffers have the capacity of the first step again.
+  #
+  # A paged cache keeps its pool across groups, with the cached blocks of shared prefixes, so
+  # an idle server keeps its group.
+  defp open(state = %{ctx: %{kv_cache: :paged}, group: group}) when group != nil,
+    do: %{state | group: Generation.reopen(state.ctx, group)}
+
   defp open(state), do: %{close(state) | group: Generation.open(state.ctx, state.slots)}
 
   defp close(state = %{group: nil}), do: state
+  defp close(state = %{ctx: %{kv_cache: :paged}}), do: state
 
   defp close(state) do
     Generation.finish(state.group)
@@ -999,7 +1014,11 @@ defmodule Transmuter.ContinuousBatching do
       Enum.map_reduce(admitted, state.prefix, fn {row, request}, prefix ->
         {request, prefix} = with_prefix(request, prefix)
         store? = prefix != nil and request.features == nil and request.inputs == %{}
-        prefix_tokens = get_in(request, [:prefix, :size]) || 0
+
+        prefix_tokens =
+          get_in(request, [:prefix, :size]) ||
+            Generation.shared_tokens(state.ctx, state.group, request)
+
         admit(state, request, prefix_tokens, now)
 
         request =
@@ -1146,8 +1165,7 @@ defmodule Transmuter.ContinuousBatching do
         requests = for {row, waiting} <- candidates, do: request(row, waiting)
 
         if Generation.rows_needed(state.ctx, state.group, requests) <= state.ctx.max_capacity and
-             Generation.blocks_needed(state.ctx, state.group, requests) <
-               (state.ctx.pool_blocks || 1),
+             Generation.blocks_fit?(state.ctx, state.group, requests),
            do: admissions(%{state | queue: queue}, free, candidates),
            else: {Enum.reverse(admitted), state}
     end
