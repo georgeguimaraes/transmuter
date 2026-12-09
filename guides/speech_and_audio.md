@@ -60,7 +60,7 @@ The options map to the pipeline of transformers as follows:
 
 `:chunk_num_seconds` must be 30 s or less and more than two times `:context_num_seconds`.
 
-For 62 s of audio, `Xenova/whisper-tiny.en` takes 732 ms with `compile: [batch_size: 4]` and 1040 ms with `batch_size: 1`.
+The windows of a batch come from one long audio, from a list of audio, or from concurrent calls. For 62 s of audio, `Xenova/whisper-tiny.en` takes 732 ms with `compile: [batch_size: 4]` and 1040 ms with `batch_size: 1`.
 
 On 62.5 s of speech, with greedy selection, the text is the same as the pipeline of transformers with `chunk_length_s=30` for `whisper-tiny.en` and `whisper-base`.
 
@@ -238,6 +238,7 @@ serving =
   )
 
 %{audio: audio, sampling_rate: 16000} = Nx.Serving.run(serving, %{text: "Hello, my dog is cute.", seed: 42})
+# audio: #Nx.Tensor<f32[31744]>
 File.write!("speech.f32", Nx.to_binary(audio))
 # ffmpeg -f f32le -ar 16000 -ac 1 -i speech.f32 speech.wav
 ```
