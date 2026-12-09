@@ -65,6 +65,7 @@ defmodule Transmuter.MixProject do
         "guides/distributed.md": [title: "Distributed nodes"],
         "guides/telemetry.md": [title: "Telemetry in production"],
         "guides/supported_operators.md": [title: "Supported operators and data types"],
+        "guides/tested_models.md": [title: "Tested models"],
         "notebooks/chat_server.livemd": [title: "A chat server with ContinuousBatching"],
         "notebooks/embeddings_and_reranking.livemd": [
           title: "Search with embeddings and reranking"
@@ -83,6 +84,7 @@ defmodule Transmuter.MixProject do
           guides/distributed.md
           guides/telemetry.md
           guides/supported_operators.md
+          guides/tested_models.md
         ),
         Notebooks: ~w(
           notebooks/chat_server.livemd
