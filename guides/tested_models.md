@@ -303,7 +303,7 @@ If a case does not match, run `bench/coverage/trace_ort.py` and `bench/coverage/
 
 ## Tests
 
-`mix test` downloads five models and compares them with ONNX Runtime. `test/support/model_references.py` shows the reference values.
+`mix test` downloads models from the Hugging Face Hub and compares their outputs with reference values from ONNX Runtime, PyTorch and Python transformers. The scripts in `test/support`, such as `model_references.py` and `pipeline_references.py`, make these values.
 
 `mix test` also runs one small graph for each operator variant in `test/fixtures/ops`, with no download. `test/support/make_op_fixtures.py` makes these graphs and records their outputs from ONNX Runtime, or from the ONNX reference evaluator when ONNX Runtime does not have the operator. For random operators, the tests check the shape, the type and the distribution of the values.
 
