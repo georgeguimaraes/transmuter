@@ -186,13 +186,15 @@ EMLX maintains two caches of its own that grow with new shapes.
 
 ### Freed-buffer cache
 
-MLX keeps freed buffers in a reuse cache. Without a limit, this cache can grow to several gigabytes when models have many audio lengths or image sizes. Set a limit with `EMLX.set_cache_limit/1`:
+MLX keeps freed buffers in a reuse cache. When the shapes change from call to call, such as image sizes, audio lengths or batch sizes, this cache can grow until it uses almost all of the memory. Set a limit with `EMLX.set_cache_limit/1`:
 
 ```elixir
 EMLX.set_cache_limit(1_000_000_000)  # 1 GB
 ```
 
 Call this before loading or running the model. Without a limit, a Kokoro TTS service with many different audio lengths grew to 11.7 GB on a 16 GB Mac and slowed from 0.87 s to 22.5 s per call.
+
+Transmuter does not set this limit for you. The limit applies to all MLX code in the BEAM, so your application must choose it.
 
 ### Compiled function cache
 

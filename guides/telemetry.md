@@ -156,7 +156,7 @@ last_value("emlx.memory.stats.active_memory", unit: {:byte, :megabyte}),
 last_value("emlx.memory.stats.cache_memory", unit: {:byte, :megabyte})
 ```
 
-`EMLX.set_cache_limit/1` sets the largest size of the cache. See "Set the MLX cache limit" in the README.
+`EMLX.set_cache_limit/1` sets the largest size of the cache. See [Freed-buffer cache](backends_and_performance.md#freed-buffer-cache).
 
 ## Compile work
 

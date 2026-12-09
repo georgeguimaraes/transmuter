@@ -91,7 +91,7 @@ Common uses for static inputs:
 
 When a static input changes, Transmuter compiles a new version of the model. With `:cache_size` segments cached, a value that comes back later reuses its compiled version.
 
-## See the segments
+## See the graph
 
 `Transmuter.Graph` shows where the graph breaks and why, which nodes fold on the host, and which subgraphs `Transmuter.Fusion` replaced. With `:inputs`, it compiles the model and calls it once:
 
@@ -102,14 +102,18 @@ overlay.segments
 #     %{start: 3, stop: :end, compiled: false, reason: nil}]
 ```
 
-In Livebook, `Transmuter.Graph.as_graph/2` shows the same facts in an interactive view, with one fill color for each segment. Click a group to open it, and click a node to see its details, such as the shapes of its outputs. It needs the optional `kino` dependency. Outside Livebook, `Transmuter.Graph.to_html/3` writes the view to one HTML file:
+In Livebook, `Transmuter.Graph.as_graph/2` shows the same facts in an interactive view. It needs the optional `kino` dependency. Outside Livebook, `Transmuter.Graph.to_html/3` writes the view to one HTML file:
 
 ```elixir
 Transmuter.Graph.as_graph(model, inputs: inputs, compile: [compiler: EXLA])
 Transmuter.Graph.to_html(model, "graph.html", inputs: inputs, compile: [compiler: EXLA])
 ```
 
-The view works without a network connection. Without `:inputs`, the view is static only and shows no segments.
+![The graph of Kokoro with the encoder open. The red Range node breaks the graph between segment 0 (blue) and segment 1 (green).](assets/graph_view.png)
+
+The fill of a node gives its segment, and a red node is a graph break with its reason. A node with static outputs has a dashed border, and a node that replaces fused nodes has a thick border. Click a group to open it, and click a node to see its details, such as the shapes of its outputs.
+
+From the command line, `mix transmuter.graph onnx-community/Kokoro-82M-v1.0-ONNX --run --open` calls the model once with inputs of ones and opens the view. The view loads no file from the network. Without `:inputs`, the view is static only and shows no segments.
 
 The `[:transmuter, :segment, :compile, :stop]` event also gives the reason of each break (see `Transmuter.Telemetry`). For the graph as the exporter wrote it, load the model with `fuse: false` and call `Transmuter.Graph.to_html/3` without `:inputs`, or run `mix transmuter.graph REPO --plain`.
 
@@ -125,7 +129,7 @@ When the cache is full, Transmuter removes the least recently used segment. A ne
 
 ## Eager execution
 
-`Transmuter.run/4` runs the model without compilation. Call it directly when you do not need compiled speed, when you need to read intermediate values, or when your graph has non-tensor outputs such as strings or sequences:
+`Transmuter.run/4` runs the model without compilation. Call it directly when you do not need compiled speed, when you need to read intermediate values, or when your graph has outputs that are not tensors, such as strings or sequences (see [Data types](supported_operators.md#data-types)):
 
 ```elixir
 outputs = Transmuter.run(model, model.params, inputs)
@@ -137,21 +141,3 @@ Give `Transmuter.run/4` to `Nx.Defn.jit/2` to compile it yourself:
 jit_run = Nx.Defn.jit(&Transmuter.run(model, &1, &2))
 outputs = jit_run.(model.params, inputs)
 ```
-
-## Strings, sequences, and empty optionals
-
-Nx tensors hold only numbers. Transmuter keeps other ONNX values as Elixir terms:
-
-| ONNX type | Elixir representation |
-|---|---|
-| String tensor | `{:strings, shape, values}` where `values` is a flat list of binaries |
-| Sequence of tensors | `{:sequence, tensors}`. An eager run of `Transmuter.run/4` returns it as a list of tensors |
-| Empty optional | `:none` |
-
-A compiled function can only return `Nx.Tensor` values. To read a string or sequence output, use `Transmuter.run/4` without compilation.
-
-Give string and sequence inputs as static inputs with `:static_inputs`.
-
-## Random operators
-
-Random operators draw from `Nx.Random`. Each call of a compiled model draws new values. A node with a `seed` attribute draws the same values on each call.

@@ -121,3 +121,11 @@ If a model has no ONNX file on Hugging Face, export it once with [Optimum](https
 ```
 optimum-cli export onnx --model <repo> <output_dir>
 ```
+
+## Fine-tuning
+
+`Transmuter.run/4` is plain Nx. Thus `Nx.Defn.value_and_grad/2` calculates gradients through the graph, and an optimizer such as Polaris updates the params. Load the model with `trainable: true`. Then small weights, such as a bias with 1 element, are params and not constants.
+
+`bench/finetune.exs` fine-tunes a MiniLM cross-encoder. Its gradients and its loss curve for 30 AdamW steps are the same as in PyTorch.
+
+Fine-tune an fp32 export. Inference exports have no dropout, and quantized weights have no gradients.

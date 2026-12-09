@@ -2,8 +2,6 @@
 
 Transmuter runs Hugging Face [ONNX](https://onnx.ai) models on any Nx backend, with no per-architecture code. Use EMLX on Apple silicon, or EXLA on CUDA or on the CPU.
 
-The goal of Transmuter is to implement the ONNX operators in Nx. Then ONNX models run without model code.
-
 An ONNX file contains a graph of operators. An operator is one small, standard computation, such as `MatMul`, `Conv`, `Softmax`, `Add` or `Reshape`. Each operator has inputs, outputs and attributes, for example the kernel size of a `Conv`. The ONNX standard defines about 200 operators, and a model connects a few hundred to a few thousand of them. When a model is exported, the exporter traces its forward pass and writes these operators to the file.
 
 Transmuter implements each operator one time, as Nx operations. It then runs a model by running its graph, operator by operator. So Transmuter does not port model architectures. A new architecture needs no new Elixir code. It needs only operators that Transmuter already has.
@@ -23,6 +21,28 @@ Transmuter fills this gap. It runs the exported graph directly as Nx operations,
 - Shapes are set when the function compiles, not when the model loads. Thus decoders with a KV cache and graphs with `If` branches work.
 
 When a model has no ONNX file on Hugging Face, export it one time with [Optimum](https://huggingface.co/docs/optimum/exporters/onnx/usage_guides/export_a_model). In the 300 most downloaded transformers models, 62% of downloads already have an ONNX file on Hugging Face.
+
+## Installation
+
+```elixir
+def deps do
+  [
+    {:transmuter, "~> 3.0"},
+    {:emlx, "~> 0.6"},
+    {:tokenizers, "~> 0.5"}
+  ]
+end
+```
+
+Use `{:exla, "~> 1.1"}` instead of EMLX for CUDA. Transmuter needs Nx 1.1, and EMLX 0.6 or EXLA 1.1. The `Transmuter.Text` servings need `tokenizers`. To read image files for the `Transmuter.Vision` servings, add `{:stb_image, "~> 1.0"}`. Chat templates need `{:otera, "~> 0.1"}`, which renders Jinja templates in pure Elixir.
+
+With EMLX, set a cache limit when your application starts:
+
+```elixir
+EMLX.set_cache_limit(1_000_000_000)  # 1 GB
+```
+
+MLX keeps freed buffers in a cache, and without a limit the cache can use almost all of the memory. Transmuter does not set this limit for you. See [Memory management with EMLX](guides/backends_and_performance.md#memory-management-with-emlx).
 
 ## Example
 
@@ -101,88 +121,28 @@ The export sets the names of the inputs and outputs. `model.inputs` and `model.o
 
 Transmuter runs the graph that is in the file, and nothing more. The graph of all-MiniLM-L6-v2 stops at the token vectors, because sentence-transformers adds the pooling outside of the model. Thus the example above does the pooling. `Transmuter.Text.text_embedding/2` does the tokenization, the pooling and the batching for you.
 
-`Transmuter.compile/3` compiles the model for the shapes of the inputs that you give. The function that it returns also takes inputs of other shapes: it compiles them on their first call, and keeps the most recently used shapes compiled. The `:cache_size` option sets how many, and the default is 8.
+`Transmuter.compile/3` compiles the model for the shapes of the inputs, and compiles other shapes on their first call. `Transmuter.run/4` runs the graph without compilation, or inside `Nx.Defn.jit/2` and `Nx.Defn.value_and_grad/2`. The [Getting started](guides/getting_started.md) guide shows both.
 
-`Transmuter.run/4` is the function that `Transmuter.compile/3` compiles. It reads the ONNX graph and calls one Nx function for each operator. You can use it in two ways:
+## Backends
 
-- Call it directly. Each operator runs immediately, one after the other. This is eager execution. It is slower, but the model can read values while it runs.
-- Give it to `Nx.Defn.jit/2` or `Nx.Defn.value_and_grad/2`. Nx then records the operators as one graph, and the backend compiles that graph.
+- **EMLX** runs on Apple silicon, on the Metal GPU or on the CPU. On the GPU, the 4-bit and 8-bit `MatMulNBits` weights stay packed as MLX quantized tensors.
+- **EXLA** runs on NVIDIA GPUs with CUDA, or on the CPU. On these devices, 4-bit and 8-bit weights become float weights when the model loads.
 
-## Installation
+Half-precision exports run in native f16 or bf16 by default. `compute_type: :f32` runs them in f32, as ONNX Runtime on the CPU does. The [Backends and performance](guides/backends_and_performance.md) guide gives the options, the memory and the benchmarks of each backend.
 
-```elixir
-def deps do
-  [
-    {:transmuter, "~> 3.0"},
-    {:emlx, "~> 0.6"},
-    {:tokenizers, "~> 0.5"}
-  ]
-end
-```
+## Guides
 
-Use `{:exla, "~> 1.1"}` instead of EMLX for CUDA. Transmuter needs Nx 1.1, and EMLX 0.6 or EXLA 1.1. The `Transmuter.Text` servings need `tokenizers`. To read image files for the `Transmuter.Vision` servings, add `{:stb_image, "~> 1.0"}`. Chat templates need `{:otera, "~> 0.1"}`, which renders Jinja templates in pure Elixir.
-
-### Set the MLX cache limit
-
-With EMLX, set a cache limit when your application starts:
-
-```elixir
-EMLX.set_cache_limit(1_000_000_000)  # 1 GB
-```
-
-MLX keeps freed buffers in a cache for reuse. When the shapes change from call to call, such as image sizes, audio lengths or batch sizes, the cache can grow until it uses almost all of the memory. Without a limit, a Kokoro TTS service grew to 11.7 GB on a 16 GB Mac and slowed from 0.87 s to 22.5 s per call.
-
-Transmuter does not set this limit for you. The limit applies to all MLX code in the BEAM, so your application must choose it. The [Backends and Performance guide](guides/backends_and_performance.md) explains EMLX memory management.
-
-## Compilation and graph breaks
-
-Some graphs use a tensor value to set a shape or to select a branch. `Transmuter.compile/3` breaks the graph at these operators, runs the break eagerly on the real values, and compiles the next segment for the shapes the values decide. Compiled segments are cached by input shapes.
-
-See the [Compiling and Graph Breaks guide](guides/graph_breaks.md) for a full explanation of graph breaks, static inputs, the `:cache_size` option, and how to read error messages. The [Backends and Performance guide](guides/backends_and_performance.md) explains EMLX memory management.
-
-## See the graph
-
-`Transmuter.Graph` shows the graph of a model with what Transmuter does to it. The fill of a node gives its segment, and a red node is a graph break with its reason. A node with static outputs has a dashed border, and a node that replaces fused nodes has a thick border. Click a node to see its details, such as the shapes of its outputs.
-
-![The graph of Kokoro with the encoder open. The red Range node breaks the graph between segment 0 (blue) and segment 1 (green).](guides/assets/graph_view.png)
-
-There are three ways to get the view:
-
-- In Livebook, call `Transmuter.Graph.as_graph(model, inputs: inputs)`. It needs the optional `kino` dependency.
-- Outside Livebook, call `Transmuter.Graph.to_html(model, "graph.html", inputs: inputs)` and open the file in a browser.
-- From the command line, run `mix transmuter.graph onnx-community/Kokoro-82M-v1.0-ONNX --run --open`. It calls the model once with inputs of ones.
-
-The view loads no file from the network. For the graph as the exporter wrote it, without fusion and without a call, run `mix transmuter.graph onnx-community/Kokoro-82M-v1.0-ONNX --plain`.
-
-## Non-tensor values and random operators
-
-Nx tensors hold only numbers. Transmuter keeps string tensors, sequences, and empty optionals as Elixir terms. Give string and sequence inputs as `:static_inputs`. A compiled function returns only tensors. To read string or sequence outputs, call `Transmuter.run/4` without compilation. Random operators draw from `Nx.Random`, and each call of a compiled model draws new values. `ImageDecoder` needs the optional `stb_image` dependency.
-
-See [Supported Operators and Data Types](guides/supported_operators.md) for details.
-
-## Telemetry
-
-Transmuter emits `:telemetry` events when it loads, compiles and runs a model. A `Transmuter.ContinuousBatching` server emits the time to the first token, the time per output token, its queue and the use of its KV cache, and the servings of the tasks emit their batch sizes and latency. The graph break events show which segment compiles again and for which shapes. [Telemetry in production](guides/telemetry.md) shows the metrics for an application and how to send them to Prometheus. `Transmuter.Telemetry` lists each event with its measurements and metadata.
-
-To log the compile work, attach the logger when your application starts:
-
-```elixir
-Transmuter.Telemetry.Logger.attach()
-```
-
-## Precision and quantization
-
-Half-precision exports run in native f16 or bf16 by default, with half the memory of f32. `compute_type: :f32` runs them in f32, as ONNX Runtime on the CPU does, for deep graphs that drift in native f16. With `backend: EMLX.Backend`, 4-bit and 8-bit `MatMulNBits` weights stay packed as MLX quantized tensors for lower peak memory and faster inference. On other backends, such as EXLA, these weights become float weights when the model loads, about 4 bytes per weight or 2 bytes with `compute_type: :f16`, so each call runs one matmul and does not unpack them.
-
-See the [Backends and Performance guide](guides/backends_and_performance.md) and the [Language Models guide](guides/language_models.md) for details and benchmarks.
-
-## Fine-tuning
-
-`Transmuter.run/4` is plain Nx. Thus `Nx.Defn.value_and_grad/2` calculates gradients through the graph, and an optimizer such as Polaris updates the params. Load the model with `trainable: true`. Then small weights, such as a bias with 1 element, are params and not constants.
-
-`bench/finetune.exs` fine-tunes a MiniLM cross-encoder. Its gradients and its loss curve for 30 AdamW steps are the same as in PyTorch.
-
-Fine-tune an fp32 export. Inference exports have no dropout, and quantized weights have no gradients.
+- [Getting started](guides/getting_started.md): load a model, and run it with tensors, eagerly or compiled.
+- [Pipelines](guides/pipelines.md): the servings, the text tasks and text generation.
+- [Vision and multimodal](guides/vision_and_multimodal.md): the image tasks, vision language models and image models with tensors.
+- [Speech and audio](guides/speech_and_audio.md): speech recognition, audio classification, text-to-speech and Kokoro.
+- [Language models with a KV cache](guides/language_models.md): decoder exports, a static KV cache and quantized exports.
+- [Compiling and graph breaks](guides/graph_breaks.md): graph breaks, static inputs and the view of the graph.
+- [Backends and performance](guides/backends_and_performance.md): EMLX and EXLA, compute types, memory and benchmarks.
+- [Telemetry in production](guides/telemetry.md): the events and the metrics for an application.
+- [Distributed nodes](guides/distributed.md): call models on the nodes of an Erlang cluster.
+- [Supported operators and data types](guides/supported_operators.md): the operators, the data types and the values that are not tensors.
+- [Tested models](guides/tested_models.md): the models that Transmuter runs, and their results against ONNX Runtime.
 
 ## Coverage
 

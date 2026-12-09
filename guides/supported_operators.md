@@ -37,7 +37,13 @@ Non-tensor types have the following representations:
 | Sequence | `{:sequence, tensors}`. An eager run of `Transmuter.run/4` returns it as a list of tensors |
 | Empty optional | `:none` |
 
-Compiled functions can only return `Nx.Tensor` values. To read a string or sequence output, call `Transmuter.run/4` without compilation.
+Compiled functions can only return `Nx.Tensor` values. To read a string or sequence output, call `Transmuter.run/4` without compilation. Give string and sequence inputs as static inputs with `:static_inputs`.
+
+`ImageDecoder` needs the optional `stb_image` dependency.
+
+## Random operators
+
+Random operators draw from `Nx.Random`. Each call of a compiled model draws new values. A node with a `seed` attribute draws the same values on each call.
 
 ## Precision notes
 

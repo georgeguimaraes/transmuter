@@ -145,9 +145,3 @@ See [Backends and Performance](backends_and_performance.md) for more on compute 
 ## Dynamic int8 precision
 
 Dynamic int8 exports quantize each activation at runtime. A change of one f32 rounding step can move a value to the next int8 step, and the next layers make that change larger. Compare an int8 model with its own noise, not with a float model.
-
-## Fine-tuning
-
-`Transmuter.run/4` is plain Nx. Pass `trainable: true` to `Transmuter.load!/2` to make small weights (such as a 1-element bias) trainable params instead of constants. Then `Nx.Defn.value_and_grad/2` calculates gradients through the graph. Fine-tune on fp32 exports: inference exports have no dropout, and quantized weights have no gradients.
-
-See `bench/finetune.exs` for an example that fine-tunes a MiniLM cross-encoder with AdamW.
