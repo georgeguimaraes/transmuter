@@ -267,6 +267,24 @@ defmodule Transmuter.OpsTest do
     end
   end
 
+  # A move takes the device bytes of the params from their shapes, before it reads the file.
+  # On a device whose allocator reports a limit, such as EXLA CUDA, params that do not fit
+  # raise at once. An allocator that is full waits 10 s for memory on each allocation, so the
+  # f32 load of SmolLM3-3B on 12 GB made one allocation every 10 s for minutes. Other devices
+  # report no limit, and this test has nothing to check there.
+  test "a move raises at once when the params do not fit the limit of the device" do
+    with {live, limit} when is_integer(limit) <-
+           Transmuter.device_memory(Transmuter.TestBackend.backend()) do
+      size = div(limit - live, 4) + 1
+      param = %Transmuter.DeferredTensor{shape: {size}, type: {:f, 32}}
+      model = %{nodes: [], params: %{"w" => param}, static: %{}, outputs: [], backend: nil}
+
+      assert_raise ArgumentError, ~r/the model does not fit the device/, fn ->
+        Transmuter.move(model, @backend)
+      end
+    end
+  end
+
   # ONNX allows external data without a length, which goes to the end of the file. With a
   # backend, the loader defers the tensor and knows its shape and type before it reads it.
   test "an external tensor without a length reads to the end of the file" do

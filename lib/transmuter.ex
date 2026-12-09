@@ -39,6 +39,7 @@ defmodule Transmuter do
   @fold_memo {__MODULE__, :fold_memo}
   @record {__MODULE__, :record}
   @control_ops ["If", "Loop", "Scan", "SequenceMap"]
+  @float_params [{:f, 16}, {:bf, 16}, {:f, 32}]
 
   @doc """
   Loads an ONNX model.
@@ -62,7 +63,11 @@ defmodule Transmuter do
       the weights. The float weights have the type of the scales (f32 in a q4
       export, f16 in a q4f16 export), or the `:compute_type`: about 4 bytes per
       weight in f32 and 2 bytes in f16 or bf16. A 4B q4 model needs about 16 GB,
-      and about 8 GB with `compute_type: :f16`. A model loaded without a
+      and about 8 GB with `compute_type: :f16`. On a device whose allocator
+      reports a limit, such as EXLA on CUDA, the load raises an
+      `ArgumentError` before the move when the params, with a copy of the
+      largest weight for the compile of a step, do not fit the free memory of
+      the device. A model loaded without a
       backend dequantizes the weights in the graph on each call. The default is
       `Nx.BinaryBackend`.
 
@@ -1113,14 +1118,19 @@ defmodule Transmuter do
 
     kept = model.params |> Map.keys() |> Enum.reject(&MapSet.member?(freed, &1))
 
+    sizes =
+      Enum.map(kept, &param_bytes(Map.fetch!(model.params, &1), model[:compute_type])) ++
+        Enum.map(Enum.uniq_by(packed, &Enum.at(&1.input, 1)), &weight_bytes(&1, model))
+
+    check_memory!(backend, Enum.sum(sizes), Enum.max(sizes, fn -> 0 end))
+
     # Each name moves once, also when several packed nodes or other nodes read it. The scales
     # and the zero points are on the device, so their math runs there and not in the lists of
     # Nx.BinaryBackend.
     device = names_on_device(model, quantization ++ kept, backend, finish)
 
     # The largest weights come first, while the device holds the fewest weights, so the
-    # temporaries of the largest weight meet the most free memory: those of the 200064 x 3072
-    # lm_head of Phi-4-mini take about 4 GB in f16.
+    # largest buffers meet the most free memory.
     weights =
       packed
       |> Enum.uniq_by(&Enum.at(&1.input, 1))
@@ -1155,6 +1165,69 @@ defmodule Transmuter do
   defp weight_size(node) do
     {k, n, _bits, _block_size} = Quantized.nbits_sizes(node)
     k * n
+  end
+
+  # The device bytes of a param after cast_param/2, from its shape and type.
+  defp param_bytes(t, compute_type) do
+    {shape, type} = DeferredTensor.shape_type(t)
+    Tuple.product(shape) * type_bytes(cast_type(type, compute_type))
+  end
+
+  # The device bytes of the float weights of a packed node: N x K in the type of its scales
+  # after cast_param/2. On the EMLX GPU they stay quantized, and EMLX reports no limit.
+  defp weight_bytes(node = %{input: [_a, _b, scales | _]}, model) do
+    {_shape, type} =
+      DeferredTensor.shape_type(Map.get(model.params, scales) || model.static[scales])
+
+    weight_size(node) * type_bytes(cast_type(type, model[:compute_type]))
+  end
+
+  defp cast_type(type, compute_type) when compute_type != nil and type in @float_params,
+    do: Nx.Type.normalize!(compute_type)
+
+  defp cast_type(type, _compute_type), do: type
+
+  defp type_bytes({_kind, bits}), do: div(bits, 8)
+
+  @doc false
+  # The bytes in use on the device of `backend` and the limit of its allocator, when the backend
+  # reports one: EXLA in the :limit key of its memory statistics, for each device that has a
+  # limit, such as a CUDA device. EMLX and the EXLA host client report no limit.
+  def device_memory({EXLA.Backend, opts}) do
+    client = EXLA.Client.fetch!(opts[:client] || EXLA.Client.default_name())
+    device = opts[:device_id] || client.default_device_id
+    stats = EXLA.Client.get_memory_statistics(client)
+    {Map.get(stats.per_device, device, stats.allocated), stats.limit[device]}
+  end
+
+  def device_memory({EMLX.Backend, _opts}), do: {EMLX.memory_info().active_memory, nil}
+  def device_memory(module) when is_atom(module), do: device_memory({module, []})
+  def device_memory(_backend), do: {0, nil}
+
+  @doc false
+  # Raises when the params of `bytes`, `largest` of them in one tensor, do not fit the limit of
+  # the device of `backend` with the bytes already in use. The peak is that of the compile of a
+  # step after the load: the params, and the copy of the largest weight that the autotuner of
+  # XLA 0.11 allocates for each operand of a matmul that it times. On an RTX 3060 with EXLA 1.1,
+  # the compile of the decoder of gemma-3-4b f16 allocated 1.27 GiB for its 262208 x 2560
+  # lm_head. This is a lower bound: the copy needs one free block, and the holes between the
+  # params can leave none, as for these 8.8 GiB of params with a limit of 10.5 GiB. Without this
+  # check, a load of params that do not fit the device does not fail at once: each allocation
+  # of a full allocator waits 10 s for memory before it gives up, and the f32 load of
+  # SmolLM3-3B made one allocation every 10 s for minutes.
+  def check_memory!(backend, bytes, largest) do
+    case device_memory(backend) do
+      {live, limit} when is_integer(limit) and live + bytes + largest > limit ->
+        raise ArgumentError,
+              "the model does not fit the device: its params take about #{bytes} bytes " <>
+                "after the move, and a compile needs about #{largest} more bytes for a copy of " <>
+                "its largest weight. With #{live} bytes in use, the limit of the device is " <>
+                "#{limit} bytes. Give a :compute_type of fewer bytes, such as :f16, a smaller " <>
+                "variant or a device with more memory"
+
+      _ ->
+        :ok
+    end
   end
 
   # The inputs of a packed node: the weight in place of B, and no scales or zero points.
@@ -1208,19 +1281,25 @@ defmodule Transmuter do
 
   # The float weights of a MatMulNBits node on the device, with the math of the graph in the
   # type of the scales after cast_param/2. The f16 or bf16 math of a :compute_type rounds the
-  # scales first, as the graph of a q4f16 export does, and its temporary values take 2 bytes
-  # per weight too. One evaluation per weight frees each intermediate value after its last
-  # use: the s16 and f32 values of a 151936 x 2048 weight take gigabytes on the device.
+  # scales first, as the graph of a q4f16 export does. The dequantize of each weight is one
+  # compiled call, so the device fuses its steps and holds only the packed B and the weights.
+  # Op by op, each step left a buffer of the size of the weights, and these temporaries split
+  # the memory of the allocator into holes: Phi-4-mini f16 then had 7.5 GiB of params, and the
+  # 10.5 GiB allocator of an RTX 3060 had no room for a buffer of 96 MiB.
   defp dequantized_weight(node, b, scales, zero_points, model, backend) do
     {k, n, bits, block_size} = Quantized.nbits_sizes(node)
     scales = cast_param(scales, model[:compute_type])
     sizes = {k, n, bits, block_size, Nx.type(scales)}
     b = Nx.backend_transfer(b, backend)
-    jit = &Nx.Defn.jit(&1, compiler: Nx.Defn.Evaluator, garbage_collect: true)
+    jit = &Nx.Defn.jit(&1, compiler_options(backend))
 
-    if zero_points,
-      do: jit.(&Quantized.dequantize_weight(&1, &2, &3, sizes)).(b, scales, zero_points),
-      else: jit.(&Quantized.dequantize_weight(&1, &2, nil, sizes)).(b, scales)
+    weight =
+      if zero_points,
+        do: jit.(&Quantized.dequantize_weight(&1, &2, &3, sizes)).(b, scales, zero_points),
+        else: jit.(&Quantized.dequantize_weight(&1, &2, nil, sizes)).(b, scales)
+
+    Nx.backend_deallocate(b)
+    weight
   end
 
   @doc false
@@ -1316,7 +1395,7 @@ defmodule Transmuter do
   # or bf16 the weights of an f32 or q4 export take its bytes. The graph inputs, the values of
   # the nodes and the small static values only go up from f16 and bf16 (see upcast/2).
   def cast_param(t = %Nx.Tensor{}, type) when type != nil do
-    if Nx.type(t) in [{:f, 16}, {:bf, 16}, {:f, 32}], do: Nx.as_type(t, type), else: t
+    if Nx.type(t) in @float_params, do: Nx.as_type(t, type), else: t
   end
 
   def cast_param(t, _type), do: t

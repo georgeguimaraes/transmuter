@@ -630,7 +630,7 @@ defmodule Transmuter.ContinuousBatching do
 
     # The store is on the device before the choice of the capacity, so its bytes are in use.
     prefix = prefix_cache(ctx, state.prefix_slots)
-    {live, limit} = device_memory(ctx.backend)
+    {live, limit} = Transmuter.device_memory(ctx.backend)
     limit = state.device_memory || limit
 
     capacity =
@@ -797,19 +797,6 @@ defmodule Transmuter.ContinuousBatching do
 
   defp out_of_memory?(%{__struct__: EXLA.OutOfMemoryError}), do: true
   defp out_of_memory?(_error), do: false
-
-  # The bytes in use on the device of `backend` and the limit of its allocator, when the backend
-  # reports one: EXLA in the :limit key of its memory statistics, for each device that has a
-  # limit, such as a CUDA device. EMLX reports no limit.
-  defp device_memory({EXLA.Backend, opts}) do
-    client = EXLA.Client.fetch!(opts[:client] || EXLA.Client.default_name())
-    device = opts[:device_id] || client.default_device_id
-    stats = EXLA.Client.get_memory_statistics(client)
-    {Map.get(stats.per_device, device, stats.allocated), stats.limit[device]}
-  end
-
-  defp device_memory({EMLX.Backend, _opts}), do: {EMLX.memory_info().active_memory, nil}
-  defp device_memory(_backend), do: {0, nil}
 
   defp start(state, ctx, worker) do
     info = %{
