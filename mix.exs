@@ -36,6 +36,7 @@ defmodule Transmuter.MixProject do
       {:otera, "~> 0.1", optional: true},
       {:kino, "~> 0.14", optional: true},
       {:polaris, "~> 0.1", only: [:dev, :test]},
+      {:bandit, "~> 1.6", only: :dev},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:ex_doc, "~> 0.34", only: :dev, runtime: false}
     ]
