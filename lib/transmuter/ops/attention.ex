@@ -1,8 +1,8 @@
 defmodule Transmuter.Ops.Attention do
   @moduledoc """
-  The `Nx.block/4` of the attention core: `softmax(q · k * scale + masks) · v` for q `{B, N, S, H}` and k and v `{B, N_kv, T, H}`. The inputs are q, k, v and the masks that `masks` names, in that order: `:bias` (a float mask to add, or a u8 mask with 1 for the keys to keep), `:hidden` (a u8 mask with 1 for the hidden keys), and `:query_lengths` and `:key_lengths` (s32 `{B}`, always together: the query rows of each row, which are all S, and its live keys). The keys at or after the live keys of a row are hidden. Without lengths, all T keys are live. The outputs are the attention, in the type of q, and the u8 workspace of the cuDNN kernel (see below), which the default function gives empty and the caller does not read.
+  The `Nx.block/4` of the attention core: `softmax(q · k * scale + masks) · v` for q `{B, N, S, H}` and k and v `{B, N_kv, T, H}`. The inputs are q, k, v and the masks that `masks` names, in that order: `:bias` (a float mask to add, or a u8 mask with 1 for the keys to keep), `:hidden` (a u8 mask with 1 for the hidden keys), and `:query_lengths` and `:key_lengths` (s32 `{B}`, always together: the query rows of each row, which are all S, and its live keys), and `:key_table` and `:value_table` (s32 `{B, 1, W, 1}`, always together and with the lengths). The keys at or after the live keys of a row are hidden. Without lengths, all T keys are live. With the tables, k and v are pools of blocks `{blocks, N_kv, block, H}`, and row b reads the blocks `key_table[b]` and `value_table[b]` in order, T = W * block keys. A row reads its blocks only up to its live keys. The outputs are the attention, in the type of q, and the u8 workspace of the cuDNN kernel (see below), which the default function gives empty and the caller does not read.
 
-  The default function is the attention core of `Transmuter.Ops.Transformer`, with the kernels of `EMLX.Fast` on EMLX. Every backend and compiler runs it, except for one case: on CUDA, EXLA runs the block as the fused flash attention of cuDNN (`__cudnn$fmhaSoftmax` and `__cudnn$fmhaScaleBiasSoftmax`, as `jax._src.cudnn.fused_attention_stablehlo` lowers them) when q, k and v are f16 or bf16 of one type with a head size of at most 128 and a multiple of 8, there is no softcap and no hidden mask, a bias has the full key axis and a query axis of 1 or S, and a causal mask, aligned to the last query, is also aligned to the first query (S = T without lengths) or hides nothing (S = 1). With lengths, cuDNN takes them as its PADDING mask and reads only the live keys of each row. The kernel accumulates in f32 and gives f16 or bf16, so its output can differ from the Nx core in f32 by one unit in the last place.
+  The default function is the attention core of `Transmuter.Ops.Transformer`, with the kernels of `EMLX.Fast` on EMLX. Every backend and compiler runs it, except for one case: on CUDA, EXLA runs the block as the fused flash attention of cuDNN (`__cudnn$fmhaSoftmax` and `__cudnn$fmhaScaleBiasSoftmax`, as `jax._src.cudnn.fused_attention_stablehlo` lowers them) when q, k and v are f16 or bf16 of one type with a head size of at most 128 and a multiple of 8, there is no softcap and no hidden mask, a bias has the full key axis and a query axis of 1 or S, and a causal mask, aligned to the last query, is also aligned to the first query (S = T without lengths) or hides nothing (S = 1). With lengths, cuDNN takes them as its PADDING mask and reads only the live keys of each row. With the tables and no bias, cuDNN runs its paged attention (`is_paged_attention`), which reads the blocks of each row from the pools. Otherwise, the default function gathers the blocks of each row into dense keys and values first. The kernel accumulates in f32 and gives f16 or bf16, so its output can differ from the Nx core in f32 by one unit in the last place.
 
   The cuDNN targets return a u8 workspace after the attention, which XLA sizes for the cuDNN graph from an empty one, so the block has an empty u8 workspace `{0}` as its second output.
   """
@@ -17,7 +17,7 @@ defmodule Transmuter.Ops.Attention do
 
       def call(attention, {%{shape: out_shape}, _workspace}, [q, k, v | masks], %{platform: :cuda}) do
         {b, heads, s, _head_size} = q.shape
-        t = elem(k.shape, 2)
+        t = keys(attention, k, masks)
         bias = if List.first(attention.masks) == :bias, do: hd(masks)
 
         if kernel_options?(attention, s, t) and kernel_inputs?(q, k, v, out_shape) and
@@ -32,13 +32,23 @@ defmodule Transmuter.Ops.Attention do
 
       # The kernel has no softcap and no mask of hidden keys. Its causal mask is aligned to
       # the first query, which is the alignment of the core when S = T and all keys are live.
-      # With one query, the causal mask hides nothing beyond the lengths.
+      # With one query, the causal mask hides nothing beyond the lengths. The paged form runs
+      # here without a bias.
       defp kernel_options?(attention, s, t),
         do:
           attention.softcap == 0 and :hidden not in attention.masks and
-            (not attention.causal or s == 1 or (s == t and not lengths?(attention)))
+            (not attention.causal or s == 1 or (s == t and not lengths?(attention))) and
+            not (paged?(attention) and :bias in attention.masks)
 
       defp lengths?(attention), do: :key_lengths in attention.masks
+      defp paged?(attention), do: :key_table in attention.masks
+
+      # The keys of each row: the rows of k, or the blocks of a table, W, of block rows each.
+      defp keys(attention, k, masks) do
+        if paged?(attention),
+          do: elem(List.last(masks).shape, 2) * elem(k.shape, 2),
+          else: elem(k.shape, 2)
+      end
 
       # f16 or bf16 of one type, a head size of at most 128 and a multiple of 8, and key and
       # value heads that group the query heads.
@@ -59,15 +69,19 @@ defmodule Transmuter.Ops.Attention do
 
       defp kernel_bias?(_bias, _scores), do: false
 
-      # The operands are q, k, v, the bias and the query and key lengths, as the block
-      # inputs give them.
+      # The operands are q, k, v, the bias, the query and key lengths and the key and value
+      # tables, as the block inputs give them. This is the operand order of the cuDNN graph
+      # of XLA (BuildGraphForCustomCallToForwardFMHA in cudnn_custom_call_compiler.cc).
       defp spec(attention, q, bias, {b, heads, s, t}) do
         layout = "dense<[3, 2, 1, 0]> : tensor<4xindex>"
         tensors = if bias, do: 4, else: 3
         lengths = if lengths?(attention), do: 2, else: 0
+        tables = if paged?(attention), do: 2, else: 0
 
         layouts =
-          List.duplicate(layout, tensors) ++ List.duplicate("dense<0> : tensor<1xindex>", lengths)
+          List.duplicate(layout, tensors) ++
+            List.duplicate("dense<0> : tensor<1xindex>", lengths) ++
+            List.duplicate(layout, tables)
 
         %Spec{
           call_target_name:
@@ -79,7 +93,7 @@ defmodule Transmuter.Ops.Attention do
             {"result_layouts", "[#{layout}, dense<0> : tensor<1xindex>]"}
           ],
           operand_element_types:
-            List.duplicate(q.type, tensors) ++ List.duplicate({:s, 32}, lengths)
+            List.duplicate(q.type, tensors) ++ List.duplicate({:s, 32}, lengths + tables)
         }
       end
 
@@ -123,7 +137,7 @@ defmodule Transmuter.Ops.Attention do
             seed: 42,
             sliding_window_length: 0,
             max_seg_per_batch: 1,
-            is_paged_attention: false
+            is_paged_attention: paged?(attention)
           }
         }
       end

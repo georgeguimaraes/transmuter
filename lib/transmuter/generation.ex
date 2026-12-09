@@ -2013,7 +2013,8 @@ defmodule Transmuter.Generation do
   # padding of a step writes there, and a row reads it past its own blocks, where the lengths
   # hide it. A row gets blocks as its rows grow (see allocate_blocks/3) and gives them back when
   # it ends. Each GroupQueryAttention takes the table as one more input (see
-  # Transmuter.Ops.Transformer), which gathers the blocks of each row for its attention.
+  # Transmuter.Ops.Transformer). Its attention reads the blocks of each row: the paged
+  # attention of cuDNN on CUDA, or else a gather of the blocks of each row.
   defp paged(ctx, :contiguous), do: Map.merge(ctx, %{kv_cache: :contiguous, pool_blocks: nil})
 
   defp paged(ctx, :paged) do

@@ -650,7 +650,9 @@ defmodule Transmuter.OpsTest do
   # each row. The rows of 3 buffers of 64 rows go to blocks of 16 in a shuffled pool with a
   # scratch block 0, and the table gives the blocks of each row. A step of one token for each
   # row, a step of 8 tokens with the causal mask and a local window, and a ragged step with a
-  # bias for each row and token give the values of the buffers, within 1e-5.
+  # bias for each row and token give the values of the buffers, within 1e-5. The step of one
+  # token in f16 also gives them, within the tolerance of f16: on CUDA, the paged attention of
+  # cuDNN reads the shuffled blocks of a pool with more blocks than rows.
   test "a paged GroupQueryAttention gives the values of the buffers of its rows" do
     {heads, kv_heads, head_size, block, width} = {4, 2, 16, 16, 4}
     {pasts, rows, capacity} = {[5, 20, 40], 3, block * width}
@@ -671,7 +673,7 @@ defmodule Transmuter.OpsTest do
         |> Nx.transpose(axes: [0, 2, 1, 3, 4])
         |> Nx.reshape({rows * width, kv_heads, block, head_size})
 
-      zeros = Nx.broadcast(0.0, {count, kv_heads, block, head_size})
+      zeros = Nx.broadcast(Nx.tensor(0, type: Nx.type(past)), {count, kv_heads, block, head_size})
       Nx.indexed_put(zeros, Nx.reshape(Nx.tensor(ids), {:auto, 1}), blocks)
     end
 
@@ -711,15 +713,17 @@ defmodule Transmuter.OpsTest do
 
     diff = &(Nx.subtract(&1, &2) |> Nx.abs() |> Nx.reduce_max() |> Nx.to_number())
 
-    for {label, s, attributes, chunk_row} <- [
-          {"one token", 1, [], nil},
-          {"8 tokens with a window", 8, [int.("local_window_size", 6)], nil},
-          {"ragged", 3 + 8, [], 1}
+    for {label, s, attributes, chunk_row, type, tolerance} <- [
+          {"one token", 1, [], nil, :f32, 1.0e-5},
+          {"one token in f16", 1, [], nil, :f16, 5.0e-3},
+          {"8 tokens with a window", 8, [int.("local_window_size", 6)], nil, :f32, 1.0e-5},
+          {"ragged", 3 + 8, [], 1, :f32, 1.0e-5}
         ] do
       b = if chunk_row, do: 1, else: rows
-      {q, key2} = Nx.Random.normal(key, shape: {b, s, heads * head_size})
-      {k, key2} = Nx.Random.normal(key2, shape: {b, s, kv_heads * head_size})
-      {v, key2} = Nx.Random.normal(key2, shape: {b, s, kv_heads * head_size})
+      {q, key2} = Nx.Random.normal(key, shape: {b, s, heads * head_size}, type: type)
+      {k, key2} = Nx.Random.normal(key2, shape: {b, s, kv_heads * head_size}, type: type)
+      {v, key2} = Nx.Random.normal(key2, shape: {b, s, kv_heads * head_size}, type: type)
+      {past_k, past_v} = {Nx.as_type(past_k, type), Nx.as_type(past_v, type)}
 
       {seqlens, bias} =
         if chunk_row do
@@ -737,7 +741,7 @@ defmodule Transmuter.OpsTest do
 
       inputs = [q, k, v, pool.(past_k), pool.(past_v), seqlens, total, nil, nil, nil, bias]
       {paged_y, pool_k, pool_v} = run.(node.("transmuter", attributes), inputs ++ [row, table])
-      assert diff.(paged_y, y) < 1.0e-5, label
+      assert diff.(paged_y, y) < tolerance, label
       assert diff.(gather.(pool_k), present_k) == 0.0, label
       assert diff.(gather.(pool_v), present_v) == 0.0, label
     end
