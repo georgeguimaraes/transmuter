@@ -1,4 +1,4 @@
-# Supported Operators and Data Types
+# Supported operators and data types
 
 This guide lists the operators and data types that Transmuter supports, and describes known limits.
 

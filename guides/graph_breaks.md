@@ -1,4 +1,4 @@
-# Compiling and Graph Breaks
+# Compiling and graph breaks
 
 This guide explains how `Transmuter.compile/3` works, what graph breaks are, and how to control them with static inputs.
 

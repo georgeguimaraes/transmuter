@@ -1,4 +1,4 @@
-# Backends and Performance
+# Backends and performance
 
 This guide explains the available Nx backends, how to choose a compute type, and how to manage memory.
 

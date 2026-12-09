@@ -1,4 +1,4 @@
-# Speech and Audio
+# Speech and audio
 
 This guide shows the audio servings of `Transmuter.Audio`, and how to run audio models with tensors. Each serving takes the options of all tasks in [Pipelines](pipelines.md#options-of-all-tasks).
 
@@ -286,7 +286,7 @@ With `noise: false`, the random operators give fixed values (see the `:noise` op
 
 ONNX Runtime on the fp32 SpeechT5 export, with the same dropout, gives 19 steps and differs from PyTorch by 1.1e-4. The quantized SpeechT5 files do not give the audio of ONNX Runtime on the same files. With the 8-bit files, the decoder stops after 19 steps in Transmuter and after 21 steps in ONNX Runtime. With the 4-bit files, the samples differ by up to 5e-3. Use the fp32 files, the default.
 
-### Speed
+### Speed of VITS and SpeechT5
 
 On an Apple M-series GPU, `Xenova/mms-tts-eng` makes 2 s of speech in 0.23 s. `Xenova/speecht5_tts` makes 1.6 s of speech in 3.3 s: each of its 49 decoder steps takes about 68 ms. The decoder computes its positions from the length of its inputs, so each step has a new shape. Each shape compiles on its first run, and the compiled decoder keeps 1024 shapes.
 

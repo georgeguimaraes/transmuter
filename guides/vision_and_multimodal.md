@@ -1,4 +1,4 @@
-# Vision and Multimodal
+# Vision and multimodal
 
 This guide shows the image servings of `Transmuter.Vision`, and how to run image models with tensors. Each serving takes the options of all tasks in [Pipelines](pipelines.md#options-of-all-tasks). The examples of the servings do not show the backend options.
 

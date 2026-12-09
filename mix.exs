@@ -57,13 +57,13 @@ defmodule Transmuter.MixProject do
         "README.md": [title: "Overview"],
         "guides/getting_started.md": [title: "Getting started"],
         "guides/pipelines.md": [title: "Pipelines"],
-        "guides/graph_breaks.md": [title: "Compiling and graph breaks"],
-        "guides/language_models.md": [title: "Language models with a KV cache"],
-        "guides/speech_and_audio.md": [title: "Speech and audio"],
         "guides/vision_and_multimodal.md": [title: "Vision and multimodal"],
+        "guides/speech_and_audio.md": [title: "Speech and audio"],
+        "guides/language_models.md": [title: "Language models with a KV cache"],
+        "guides/graph_breaks.md": [title: "Compiling and graph breaks"],
         "guides/backends_and_performance.md": [title: "Backends and performance"],
-        "guides/distributed.md": [title: "Distributed nodes"],
         "guides/telemetry.md": [title: "Telemetry in production"],
+        "guides/distributed.md": [title: "Distributed nodes"],
         "guides/supported_operators.md": [title: "Supported operators and data types"],
         "guides/tested_models.md": [title: "Tested models"],
         "notebooks/chat_server.livemd": [title: "A chat server with ContinuousBatching"],
@@ -76,13 +76,13 @@ defmodule Transmuter.MixProject do
         Guides: ~w(
           guides/getting_started.md
           guides/pipelines.md
-          guides/graph_breaks.md
-          guides/language_models.md
-          guides/speech_and_audio.md
           guides/vision_and_multimodal.md
+          guides/speech_and_audio.md
+          guides/language_models.md
+          guides/graph_breaks.md
           guides/backends_and_performance.md
-          guides/distributed.md
           guides/telemetry.md
+          guides/distributed.md
           guides/supported_operators.md
           guides/tested_models.md
         ),

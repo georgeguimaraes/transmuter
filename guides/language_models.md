@@ -1,4 +1,4 @@
-# Language Models with a KV Cache
+# Language models with a KV cache
 
 This guide explains how to run a decoder language model with a static key-value (KV) cache, and how to run quantized ONNX exports.
 

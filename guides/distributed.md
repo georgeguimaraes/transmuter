@@ -1,4 +1,4 @@
-# Distributed Nodes
+# Distributed nodes
 
 This guide shows how to run the models on the nodes that have a device, such as a GPU, and call them from any node of an Erlang cluster. A call from another node uses the same functions as a call on the node of the model.
 

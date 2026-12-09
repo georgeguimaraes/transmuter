@@ -1,4 +1,4 @@
-# Getting Started
+# Getting started
 
 This guide shows how to install Transmuter, load an ONNX model from the Hugging Face Hub, and run it with EMLX or EXLA.
 
@@ -58,7 +58,7 @@ outputs = Transmuter.run(model, model.params, inputs)
 hidden = outputs["last_hidden_state"]
 ```
 
-Eager execution is slower than compilation, but the model can read intermediate values while it runs. This is useful when a model has graph breaks (see [Compiling and Graph Breaks](graph_breaks.md)) and you want to skip compilation.
+Eager execution is slower than compilation, but the model can read intermediate values while it runs. This is useful when a model has graph breaks (see [Compiling and graph breaks](graph_breaks.md)) and you want to skip compilation.
 
 ## Compile the model
 
