@@ -1564,3 +1564,37 @@ new = [1770, 13, 2264, 346, 353, 318, 262, 46329, 286, 262, 3504, 6097, 11, 290,
 processors = LogitsProcessorList([SuppressTokensLogitsProcessor(config.suppress_tokens), SuppressTokensAtBeginLogitsProcessor(config.begin_suppress_tokens, len(prompt))])
 for name, beams in [("greedy", False), ("2 beams", True)]:
     print("whisper-tiny.en onnxruntime logprobs", name, step_logprobs(lambda ids: ort_logits(session, ids, {"encoder_hidden_states": hidden}), prompt, new, processors, beams))
+
+# The greedy tokens of ONNX Runtime for a tiny decoder with a recurrent state: the short
+# convolution of LFM2 (past_conv), which starts at zero. The prompt runs in one step, and each
+# new token runs in one step with the present state and cache of the step before. The eos token
+# does not stop it.
+def ort_greedy(repo, prompt, count):
+    path = snapshot_download(repo, allow_patterns=["onnx/model.onnx*"])
+    session = ort.InferenceSession(f"{path}/onnx/model.onnx", providers=["CPUExecutionProvider"])
+    names = [value.name for value in session.get_outputs()]
+    present = lambda name: "present." + name[len("past_key_values."):] if name.startswith("past_key_values.") else "present" + name[len("past"):]
+    feeds = {}
+    for value in session.get_inputs():
+        if value.name.startswith("past"):
+            shape = [1 if dim == "batch_size" else 0 if isinstance(dim, str) else dim for dim in value.shape]
+            feeds[value.name] = np.zeros(shape, dtype=np.float32)
+    inputs = [value.name for value in session.get_inputs()]
+    tokens, step, total = [], prompt, 0
+    for _ in range(count):
+        total += len(step)
+        feeds["input_ids"] = np.array([step], dtype=np.int64)
+        feeds["attention_mask"] = np.ones((1, total), dtype=np.int64)
+        if "position_ids" in inputs:
+            feeds["position_ids"] = np.arange(total - len(step), total, dtype=np.int64)[None]
+        if "num_logits_to_keep" in inputs:
+            feeds["num_logits_to_keep"] = np.array(1, dtype=np.int64)
+        outputs = dict(zip(names, session.run(names, feeds)))
+        tokens.append(int(np.argmax(outputs["logits"][0, -1])))
+        feeds.update({name: outputs[present(name)] for name in inputs if name.startswith("past")})
+        step = [tokens[-1]]
+    return tokens
+
+
+for prompt in [[1, 37, 74, 111, 148], [1, 41, 82, 123, 164, 205, 246, 287, 328], [1]]:
+    print("tiny-random-Lfm2ForCausalLM greedy", prompt, ort_greedy("onnx-internal-testing/tiny-random-Lfm2ForCausalLM", prompt, 8))

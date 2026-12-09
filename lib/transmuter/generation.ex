@@ -97,6 +97,14 @@ defmodule Transmuter.Generation do
 
   In `:in_place`, unless `ragged_prompts: false`, a decoder whose graph allows it runs the prompts of new rows in ragged steps, and not in joins. A ragged step has one sequence of tokens: the token of each row, and then a chunk of at most 256 tokens of the prompt of one row, padded to 16, 64 or 256 tokens. So the step reads the weights one time for the new tokens and for the chunk, and the chunk does not cost its width for each row. GroupQueryAttention splits the sequence by row: each row writes its token after its valid rows and reads its own buffer, and the chunk writes its rows after the valid rows of its row, with a causal mask. The token of the chunk row goes after the chunk, into a row that the next step overwrites, so the chunk needs its width and one more row. The lm_head reads the token of each row and the last real token of the chunk. The other rows with a prompt wait for the chunk row to end its prompt. The other nodes of the graph must compute each token alone: a value with the batch of the buffers, such as one of the attention mask, may reach only the past, the lengths and the attention bias of GroupQueryAttention. A bias that mixes the rows and the tokens, such as the key-padding bias of Gemma 3, is taken for each token from its own row. The position offset of `Transmuter.Generation.MergedDecoder`, as in Apertus, has a value for each token of a ragged step when its reads line up with the tokens. Qwen3, SmolLM2, SmolVLM, Gemma 3 and Apertus pass this check, and so does each decoder in `:in_place` of the coverage tables of the README. Other decoders, and the decoders with `ragged_prompts: false`, run the prompts of new rows in joins. On a mix of 512 ShareGPT prompts with Qwen3-0.6B fp16 on CUDA (RTX 3060) and 8 decode steps for each call, ragged steps gave 18%, 26% and 36% more output tokens per second than the steps of new rows alone, with 16, 32 and 48 rows and the cuDNN attention, and 10% and 14% with 16 and 32 rows on plain EXLA.
 
+  ## Recurrent state
+
+  A hybrid decoder, such as LFM2 or Granite 4.0 H, also has layers whose state does not grow with the sequence: the short convolutions of LFM2 (`past_conv.N`) and the convolutions and state-space layers of Mamba 2 (`past_conv.N` and `past_ssm.N`). The state of a decoder is each input `past<name>` with an output `present<name>` of the same type and shape, whose dimensions after the batch are numbers. Each row has its own state. It starts at zero, and the admission of a request into a row gives the row a zero state again. A step replaces the state of its rows with the present.
+
+  A step moves the state of a row over each token that the row takes in it, also over the padding tokens of a shorter row. The prefill branch of Granite 4.0 H, for a step of more than one token, also reads no past state. So each step of a decoder with a state gives one token to each row: a prompt runs one token at a time, in the steps of the group. The rows that run take one token each in such a step, so their state stays correct, and a row that ended has no state that a later step reads. Such a decoder has no ragged steps and no stored prefixes, and the rows of its steps must be able to join (see "Logits").
+
+  The short convolutions of LFM2 also zero the inputs of padding tokens with the last columns of the attention mask, as the layout of ONNX gives them. In `:in_place`, the mask has the layout of the buffers, so a node that reads the values of the mask for a use other than the lengths and the attention bias of GroupQueryAttention reads the mask in the layout of ONNX from another input: the rows of the past of the row, then its tokens, at the end of the buffer.
+
   ## Decode loops
 
   With `decode_steps: k` above 1 in the options of `context/4`, `compile/3` also compiles decode loops for `:in_place` and `:append` with greedy selection or sampling, without beams. A loop runs the decoder and the selection for 2, 4 ... up to `k` steps in one call, in a while loop with a static trip count (the `:repeat` option of `Transmuter.compile/3`). So the cost of a call on the host and in the launch of the program comes once for these steps. `:grow` has no loops, because its cache grows in each step, and the carry of a while loop keeps its shape. A decoder with `:embed` runs the nodes of the embedding model in the loop, before its own nodes.
@@ -132,6 +140,8 @@ defmodule Transmuter.Generation do
   # The row of the chunk of a ragged step, and the widths of the chunk, see chunk_steps/1.
   @chunk_row "transmuter.chunk_row"
   @chunk_widths [16, 64, 256]
+  # The attention mask in the layout of ONNX in :in_place, see token_mask/2.
+  @token_mask "transmuter.token_mask"
   # The static inputs of a step, see step_inputs/5.
   @static_inputs ["use_cache_branch", "num_logits_to_keep"]
   # The most tokens of a prompt in a step where other rows take a new token, see plan/1.
@@ -223,7 +233,7 @@ defmodule Transmuter.Generation do
       |> count_rows()
 
     mode = mode(model, given, opts[:embed])
-    model = exact_length(model, mode)
+    model = model |> exact_length(mode) |> token_mask(mode)
 
     %{
       model: model,
@@ -232,12 +242,13 @@ defmodule Transmuter.Generation do
       embed: opts[:embed],
       image_token: opts[:image_token],
       cache: Enum.filter(model.inputs, &String.starts_with?(&1, "past_key_values.")),
+      states: states(model),
       query_heads: query_heads(model, repo.config),
       matmul_bytes: matmul_bytes(model, vocab(model, repo.config)),
       buffers: buffers(model),
       min_capacity: min_capacity(model),
       max_capacity: model[:max_capacity],
-      widths: %{with_cache: widths(model), without_cache: @first_widths},
+      widths: widths(model),
       given: given,
       one_length: model[:one_length],
       cross: MergedDecoder.cross(model),
@@ -260,6 +271,21 @@ defmodule Transmuter.Generation do
     |> Map.merge(beam_search(gen, opts, sampling?))
     |> ragged(Keyword.get(opts, :ragged_prompts, true))
     |> then(&put_in(&1.widths.with_cache, join_widths(&1, &1.widths.with_cache)))
+    |> one_token_steps!()
+  end
+
+  # The state of a row moves by one token in each step (see "Recurrent state"). The prompts of
+  # rows that cannot join run in parts of several tokens (see prefill/4), with padding in the
+  # shorter parts, which would move the state.
+  defp one_token_steps!(ctx) do
+    reason = rows_cannot_join(ctx)
+
+    if ctx.states != [] and reason do
+      raise ArgumentError,
+            "generation cannot run a decoder with a recurrent state when #{reason}"
+    end
+
+    ctx
   end
 
   # The query heads of the attention: the largest head count of the attention nodes of the
@@ -305,10 +331,92 @@ defmodule Transmuter.Generation do
   defp exact_length(model, :grow), do: MergedDecoder.past_length(model)
   defp exact_length(model, _mode), do: model
 
-  # The widths of the steps on the branch with cache (see plan/4): one token for a merged decoder
-  # whose branch with cache has no causal mask (see "Merged decoders").
-  defp widths(%{causal: false}), do: [1]
-  defp widths(model), do: if(steps_on_past?(model), do: @step_widths, else: [1])
+  # In :in_place, the attention mask has the layout of the buffers: the valid rows of each row
+  # and its new tokens from its first row (see "Batches"). GroupQueryAttention reads its lengths
+  # and its attention bias from it. In the layout of ONNX, the tokens of a step are the last
+  # columns of the mask, after the rows of the past, and padding tokens have 0. A node that
+  # reads the values of the mask for another use reads it in that layout from @token_mask (see
+  # step_inputs/5), such as the short convolution of LFM2, which zeroes the inputs of padding
+  # tokens with the last columns of the mask.
+  defp token_mask(model, :in_place) do
+    producers = for node <- model.nodes, output <- node.output, into: %{}, do: {output, node}
+
+    attention =
+      for %{op_type: "GroupQueryAttention", input: input} <- model.nodes,
+          name <- Enum.slice(input, 5, 2) ++ Enum.slice(input, 10, 1),
+          reduce: MapSet.new() do
+        seen -> ancestors([name], producers, seen)
+      end
+
+    readers =
+      for node <- model.nodes,
+          "attention_mask" in Transmuter.value_dependencies(node),
+          not Enum.all?(node.output, &(&1 in attention)),
+          do: node
+
+    if readers == [] do
+      model
+    else
+      %{
+        model
+        | nodes: Enum.map(model.nodes, &if(&1 in readers, do: read_token_mask(&1), else: &1)),
+          inputs: model.inputs ++ [@token_mask],
+          input_types:
+            Map.put(model.input_types, @token_mask, model.input_types["attention_mask"])
+      }
+    end
+  end
+
+  defp token_mask(model, _mode), do: model
+
+  # The values that `names` depend on, with `seen`.
+  defp ancestors([], _producers, seen), do: seen
+
+  defp ancestors([name | rest], producers, seen) do
+    cond do
+      name in seen ->
+        ancestors(rest, producers, seen)
+
+      node = producers[name] ->
+        ancestors(Transmuter.dependencies(node) ++ rest, producers, MapSet.put(seen, name))
+
+      true ->
+        ancestors(rest, producers, MapSet.put(seen, name))
+    end
+  end
+
+  # The node and the nodes of its branches read @token_mask in place of the attention mask.
+  defp read_token_mask(node) do
+    nodes =
+      &Enum.map(&1, fn graph ->
+        %{graph | node: Enum.map(graph.node, fn n -> read_token_mask(n) end)}
+      end)
+
+    attribute =
+      for attribute <- node.attribute do
+        %{
+          attribute
+          | g: attribute.g && hd(nodes.([attribute.g])),
+            graphs: nodes.(attribute.graphs)
+        }
+      end
+
+    input = Enum.map(node.input, &if(&1 == "attention_mask", do: @token_mask, else: &1))
+    %{node | input: input, attribute: attribute}
+  end
+
+  # The widths of the steps on each branch (see plan/4). A decoder with a recurrent state takes
+  # one token in each step on both branches (see "Recurrent state"). On the branch with cache, a
+  # merged decoder whose branch with cache has no causal mask also takes one token (see "Merged
+  # decoders").
+  defp widths(model) do
+    cond do
+      states(model) != [] -> %{with_cache: [1], without_cache: [1]}
+      model[:causal] == false -> %{with_cache: [1], without_cache: @first_widths}
+      steps_on_past?(model) -> %{with_cache: @step_widths, without_cache: @first_widths}
+      true -> %{with_cache: [1], without_cache: @first_widths}
+    end
+  end
 
   # Whether a step of several tokens runs on a past, from a trace of the graph with templates: a
   # step of 2 tokens on a past of 1 row. The trace gives only shapes, so it compiles nothing and
@@ -438,10 +546,10 @@ defmodule Transmuter.Generation do
   end
 
   @doc """
-  Returns the outputs of a decoder that generation reads: `logits` and the present cache. `names` are the names of the graph outputs. Give this function to the `:outputs` option of `Transmuter.load!/2`, so the decoder computes no other outputs, such as the attention probabilities of the Whisper exports of Xenova.
+  Returns the outputs of a decoder that generation reads: `logits`, the present cache and the present state (see "Recurrent state"). `names` are the names of the graph outputs. Give this function to the `:outputs` option of `Transmuter.load!/2`, so the decoder computes no other outputs, such as the attention probabilities of the Whisper exports of Xenova.
   """
   def outputs(names),
-    do: Enum.filter(names, &(&1 == "logits" or String.starts_with?(&1, "present.")))
+    do: Enum.filter(names, &(&1 == "logits" or String.starts_with?(&1, "present")))
 
   @doc """
   Returns the `:max_new_tokens` of a decoder whose `max_length` counts its prompt, such as the decoder of an encoder-decoder model. The rule is that of the pipelines in Python transformers 4:
@@ -606,6 +714,22 @@ defmodule Transmuter.Generation do
   @inputs ~w(input_ids inputs_embeds attention_mask position_ids num_logits_to_keep use_cache_branch) ++
             [@position_offset, @key_mask, @logit_index]
 
+  # The recurrent state of the decoder (see "Recurrent state"): each input `past<name>` with an
+  # output `present<name>` of the same type and shape, whose dimensions after the batch are
+  # numbers. So the state of a row has one size, and the KV cache, whose rows grow with the
+  # sequence, is not state.
+  defp states(model) do
+    for "past" <> rest = name <- model.inputs,
+        {type, [_batch | dims]} = model.input_types[name],
+        dims != [] and Enum.all?(dims, &is_integer/1),
+        match?({^type, [_ | ^dims]}, model[:output_types]["present" <> rest]),
+        do: name
+  end
+
+  # The output that gives the next value of a cache entry or of a state.
+  defp present("past_key_values." <> rest), do: "present." <> rest
+  defp present("past" <> rest), do: "present" <> rest
+
   defp mode(model, given, embed) do
     if "inputs_embeds" in model.inputs and embed == nil do
       raise ArgumentError,
@@ -615,6 +739,7 @@ defmodule Transmuter.Generation do
     case model.inputs --
            (@inputs ++
               given ++
+              states(model) ++
               Enum.filter(model.inputs, &String.starts_with?(&1, "past_key_values."))) do
       [] ->
         :ok
@@ -1175,7 +1300,7 @@ defmodule Transmuter.Generation do
     names = ctx.model.inputs -- Map.keys(Map.merge(inputs, static))
     selection = selection_template(ctx, batch_size, state.capacity)
     carry = loop_carry(ctx, state, counts, List.duplicate(0, batch_size), k)
-    returns = ctx.buffers ++ [@seen, @history, @count, @out]
+    returns = ctx.buffers ++ ctx.states ++ [@seen, @history, @count, @out]
 
     run =
       Transmuter.compile(
@@ -1274,7 +1399,7 @@ defmodule Transmuter.Generation do
   # does not move.
   defp loop_next(ctx) do
     eos = ctx.eos
-    {mode, buffers} = {ctx.mode, ctx.buffers}
+    {mode, carried} = {ctx.mode, ctx.buffers ++ ctx.states}
 
     fn outputs, c, i ->
       selected = outputs[@selected]
@@ -1287,13 +1412,18 @@ defmodule Transmuter.Generation do
       lengths = Nx.add(c[@lengths], c[@active])
       active = Nx.logical_and(emitted, Nx.greater(remaining, 0))
       new_token = Nx.select(emitted, token, 0)
-      capacity = Nx.axis_size(c[@history], 1)
+      {rows, capacity} = Nx.shape(c[@history])
       mask = next_mask(mode, c, lengths, running)
       positions = Nx.add(lengths, c[@delta])
 
       values = %{
         "input_ids" => Nx.new_axis(new_token, 1),
         "attention_mask" => mask,
+        @token_mask =>
+          Nx.greater_equal(
+            Nx.iota({rows, capacity}, axis: 1),
+            Nx.new_axis(Nx.subtract(capacity - 1, lengths), 1)
+          ),
         @key_mask => mask,
         "position_ids" => positions,
         @position_offset => Nx.new_axis(Nx.subtract(lengths, capacity), 1),
@@ -1309,10 +1439,10 @@ defmodule Transmuter.Generation do
       }
 
       present =
-        for "past_key_values." <> rest = name <- buffers,
-            Map.has_key?(outputs, "present." <> rest),
+        for name <- carried,
+            Map.has_key?(outputs, present(name)),
             into: %{},
-            do: {name, outputs["present." <> rest]}
+            do: {name, outputs[present(name)]}
 
       updates =
         for {name, value} <- Map.merge(values, present), Map.has_key?(c, name), into: %{} do
@@ -1914,7 +2044,7 @@ defmodule Transmuter.Generation do
 
     outputs = ctx.run_steps[k].(inputs, static)
     release([state.seen, state.history, state.count], [])
-    present = Map.take(outputs, ctx.buffers)
+    present = Map.take(outputs, ctx.buffers ++ ctx.states)
     release(Map.values(Map.take(state.cache, Map.keys(present))), Map.values(present))
 
     state = %{
@@ -1960,12 +2090,6 @@ defmodule Transmuter.Generation do
   # can. The cache of a row must start at its first row and hold only the keys and values of
   # the tokens of its prompt, so a copy of them gives the same cache as the steps of the prompt.
   def prefix_reason(ctx) do
-    others =
-      Enum.reject(ctx.model.inputs, &String.starts_with?(&1, "past_key_values.")) --
-        ["input_ids", "attention_mask", "position_ids"]
-
-    state = Enum.filter(others, &String.starts_with?(&1, "past"))
-
     cond do
       reason = cannot_join(ctx) ->
         reason
@@ -1976,8 +2100,8 @@ defmodule Transmuter.Generation do
       ctx.given != [] ->
         "its steps read inputs other than the tokens: #{inspect(ctx.given)}"
 
-      state != [] ->
-        "it keeps a state that is not a cache of keys and values: #{inspect(state)}"
+      ctx.states != [] ->
+        "it keeps a state that is not a cache of keys and values: #{inspect(ctx.states)}"
 
       true ->
         nil
@@ -2693,7 +2817,8 @@ defmodule Transmuter.Generation do
   end
 
   # Writes the device state of the rows of `requests`: the seen tokens and the tokens of its
-  # prompt, its count and prompt count, its budget of new tokens, and the key of its seed.
+  # prompt, its count and prompt count, its budget of new tokens, the key of its seed, and a
+  # zero recurrent state.
   defp admit_rows(ctx, group, requests) do
     capacity = group.state.capacity
     prompt_ids = for {request, i} <- Enum.with_index(requests), id <- request.prompt, do: [i, id]
@@ -2710,22 +2835,30 @@ defmodule Transmuter.Generation do
       keys: requests |> Enum.map(&Nx.Random.key(&1.seed)) |> Nx.stack()
     }
 
+    states = Map.take(group.state.cache, ctx.states)
+    values = Map.merge(values, Map.new(ctx.states, &{&1, host.(0)}))
+
     old =
       group.state
       |> Map.take([:seen, :history, :count, :prompt_count, :budget])
       |> Map.put(:keys, group.keys)
+      |> Map.merge(states)
 
     written = ctx.admit_rows.(old, host.(Enum.map(requests, & &1.row)), values)
     release(Map.values(old), [])
     {keys, written} = Map.pop!(written, :keys)
-    %{group | keys: keys, state: Map.merge(group.state, written)}
+    {states, written} = Map.split(written, ctx.states)
+    state = %{group.state | cache: Map.merge(group.state.cache, states)}
+    %{group | keys: keys, state: Map.merge(state, written)}
   end
 
-  # The rows in `index` get the rows of `values`.
+  # The rows in `index` get the rows of `values`. A value with fewer axes, such as the zero of
+  # a state, broadcasts to the rows.
   defp write_admitted(tensors, index, values) do
     Map.new(tensors, fn {name, tensor} ->
-      {name,
-       Nx.indexed_put(tensor, Nx.new_axis(index, 1), Nx.as_type(values[name], Nx.type(tensor)))}
+      rows = put_elem(Nx.shape(tensor), 0, Nx.axis_size(index, 0))
+      value = values[name] |> Nx.as_type(Nx.type(tensor)) |> Nx.broadcast(rows)
+      {name, Nx.indexed_put(tensor, Nx.new_axis(index, 1), value)}
     end)
   end
 
@@ -3487,8 +3620,16 @@ defmodule Transmuter.Generation do
         {name, Nx.broadcast(zero, {batch_size, heads, rows, head_dim})}
       end)
 
+    # Each row starts with a zero state (see "Recurrent state").
+    states =
+      Map.new(ctx.states, fn name ->
+        {type, [_batch | dims]} = ctx.model.input_types[name]
+        zero = Nx.tensor(0, type: type, backend: ctx.backend)
+        {name, Nx.broadcast(zero, List.to_tuple([batch_size | dims]))}
+      end)
+
     %{
-      cache: cache,
+      cache: Map.merge(cache, states),
       written: [],
       inputs: %{},
       features: nil,
@@ -3551,12 +3692,12 @@ defmodule Transmuter.Generation do
     release([state.seen, state.history, state.count], [])
 
     # Transmuter.run leaves out empty outputs, such as the present of a cache that does not
-    # change, so that cache keeps its value.
+    # change, so that cache keeps its value. The present state replaces the state of each row.
     present =
-      for "past_key_values." <> rest = name <- ctx.cache,
-          Map.has_key?(outputs, "present." <> rest),
+      for name <- ctx.cache ++ ctx.states,
+          Map.has_key?(outputs, present(name)),
           into: %{},
-          do: {name, outputs["present." <> rest]}
+          do: {name, outputs[present(name)]}
 
     # The present replaces the cache entries that the step wrote, and their old buffers are
     # dead. In :append, the tail wrote the new rows into the buffers (see tail/1). The
@@ -4135,9 +4276,16 @@ defmodule Transmuter.Generation do
         end
       end
 
+    # The mask in the layout of ONNX for the nodes of token_mask/2: the rows of the past, the
+    # real tokens of the step and its padding tokens, at the end of the buffer.
+    token_masks =
+      for {past, count} <- Enum.zip(state.lengths, counts),
+          do: [{0, state.capacity - past - n}, {1, past + count}, {0, n - count}]
+
     values = %{
       "input_ids" => runs(tokens),
       "attention_mask" => masks,
+      @token_mask => token_masks,
       "position_ids" => runs(positions),
       @position_offset => runs(offsets),
       @key_mask => masks,

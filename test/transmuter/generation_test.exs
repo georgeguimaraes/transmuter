@@ -972,6 +972,98 @@ defmodule Transmuter.GenerationTest do
     end
   end
 
+  # A decoder with a recurrent state: the short convolution of LFM2 (past_conv). The references
+  # are the greedy tokens of ONNX Runtime on this export, see test/support/pipeline_references.py.
+  # Each prompt gives them alone, in a batch, in decode loops and when it joins a running row. A
+  # prompt of one token gives them in a row that an earlier request used, whose state the
+  # admission sets to zero. The short convolution of the larger LFM2 exports zeroes its inputs
+  # with the last columns of the attention mask. The tiny export does not read the mask, so the
+  # test adds that read. In the layout of ONNX, these columns are 1 for the tokens of the step,
+  # so the tokens stay those of ONNX Runtime. The tiny Granite 4.0 H export gives the same tokens
+  # without its state, so the test does not use it.
+  @tag ci_partition: 10
+  test "a decoder with a recurrent state gives the tokens of ONNX Runtime" do
+    source = "onnx-internal-testing/tiny-random-Lfm2ForCausalLM"
+    repo = Transmuter.Repo.load!({:hf, source})
+    repo = %{repo | generation_config: %{"eos_token_id" => -1}}
+    opts = [outputs: &Generation.outputs/1, backend: @opts[:backend]]
+    model = repo |> Transmuter.Repo.load_component!("model", :fp32, opts) |> mask_conv()
+    prompts = [first, second] = [[1, 37, 74, 111, 148], [1, 41, 82, 123, 164, 205, 246, 287, 328]]
+    first_tokens = [33_320, 60_239, 1123, 13_334, 16_302, 60_977, 48_362, 30_437]
+    second_tokens = [41_645, 41_173, 60_239, 27_014, 54_627, 63_324, 41_645, 65_531]
+    ids = &Enum.map(&1, fn row -> Enum.map(row, fn token -> hd(token) end) end)
+
+    compile = fn steps ->
+      ctx = Generation.context(repo, model, max_new_tokens: 8, decode_steps: steps)
+      assert ctx.states == ["past_conv.1"] and ctx.widths.with_cache == [1]
+      assert "transmuter.token_mask" in ctx.model.inputs
+      Generation.compile(ctx, 2, @opts[:defn_options])
+    end
+
+    ctx = compile.(1)
+    assert ids.(Generation.generate(ctx, [first, []], [0, 0])) == [first_tokens, []]
+    assert ids.(Generation.generate(ctx, prompts, [0, 0])) == [first_tokens, second_tokens]
+
+    assert ids.(Generation.generate(compile.(4), prompts, [0, 0])) == [
+             first_tokens,
+             second_tokens
+           ]
+
+    request = &%{row: &1, prompt: &2, seed: 0, budget: 8}
+    group = Generation.admit(ctx, Generation.open(ctx, 2), [request.(0, first)])
+    group = Enum.reduce(1..3, group, fn _step, group -> Generation.next(ctx, group) end)
+    group = Generation.admit(ctx, group, [request.(1, second)])
+    group = run_until(ctx, group, &Enum.at(&1.done, 0))
+    assert row_tokens(group, 0) == first_tokens
+
+    # Row 1 still runs. The convolution of a prompt of one token reads the state of its row, so
+    # a state that the admission did not set to zero gives other tokens.
+    group = Generation.admit(ctx, group, [request.(0, [1])])
+    group = run_until(ctx, group, &Enum.all?(&1.done))
+    assert row_tokens(group, 0) == [5570, 38_892, 45_625, 27_809, 62_419, 5570, 19_449, 52_591]
+    assert row_tokens(group, 1) == second_tokens
+    Generation.finish(group)
+  end
+
+  # The read of the mask before the short convolution of the larger LFM2 exports: the inputs of
+  # the convolution take the last columns of the mask, as many as the tokens of the step.
+  defp mask_conv(model) do
+    index =
+      Enum.find_index(
+        model.nodes,
+        &match?(%{op_type: "Concat", input: ["past_conv." <> _, _]}, &1)
+      )
+
+    concat = Enum.at(model.nodes, index)
+    s64 = &Nx.tensor(&1, type: :s64, backend: Nx.BinaryBackend)
+    gnode = &%NodeProto{op_type: &1, name: hd(&3), input: &2, output: &3}
+
+    reads = [
+      gnode.("Shape", ["input_ids"], ["mask.shape"]),
+      gnode.("Gather", ["mask.shape", "mask.one"], ["mask.length"]),
+      gnode.("Neg", ["mask.length"], ["mask.start"]),
+      gnode.("Unsqueeze", ["mask.start", "mask.axis0"], ["mask.starts"]),
+      gnode.("Slice", ~w(attention_mask mask.starts mask.end mask.axis1), ["mask.tokens"]),
+      %{
+        gnode.("Cast", ["mask.tokens"], ["mask.float"])
+        | attribute: [%AttributeProto{name: "to", type: :INT, i: 1}]
+      },
+      gnode.("Unsqueeze", ["mask.float", "mask.axis1"], ["mask.columns"]),
+      gnode.("Mul", [Enum.at(concat.input, 1), "mask.columns"], ["mask.inputs"])
+    ]
+
+    constants = %{
+      "mask.one" => s64.(1),
+      "mask.axis0" => s64.([0]),
+      "mask.axis1" => s64.([1]),
+      "mask.end" => s64.([2 ** 62])
+    }
+
+    concat = %{concat | input: List.replace_at(concat.input, 1, "mask.inputs")}
+    nodes = model.nodes |> List.replace_at(index, concat) |> List.insert_at(index, reads)
+    %{model | nodes: List.flatten(nodes), static: Map.merge(model.static, constants)}
+  end
+
   # By default in :in_place, the prompt of a new row runs in the steps of the group: each step
   # has the token of each row that runs and a chunk of at most 256 tokens of one prompt, as one
   # sequence. A group of 8 rows with a row that runs takes 3 prompts of 5, 23 and 300 tokens.
