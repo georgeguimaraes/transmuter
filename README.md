@@ -467,7 +467,7 @@ These models do not match ONNX Runtime value by value. Most of them make small r
 
 #### Grounding DINO
 
-Grounding DINO selects 900 of 13,294 queries with `TopK`, and some scores differ by only 9.5e-7. All operators before `TopK` match. On a GPU, the f32 division of XLA is not correctly rounded by default, and a mask of the boxes compares these quotients with 0.01 and 0.99 exactly, so set the division option of [Backends and Performance](guides/backends_and_performance.md). On `test/fixtures/cats.png` with three labels, Transmuter gives the same labels and number of detections as ONNX Runtime, with scores within 0.001.
+Grounding DINO selects 900 of 13,294 queries with `TopK`, and some scores differ by only 9.5e-7. A mask of the boxes compares quotients with 0.01 and 0.99 exactly, so a division that is not correctly rounded changes the selected queries. With a correctly rounded division, all operators before `TopK` match. On a GPU, the f32 division of XLA is not correctly rounded by default, so set the division option of [Backends and Performance](guides/backends_and_performance.md). EXLA on the CPU changes a division by a broadcast value to a multiplication by the reciprocal, and its scores can differ by 0.006. On `test/fixtures/cats.png` with three labels, Transmuter gives the same labels and number of detections as ONNX Runtime, with scores within 0.001.
 
 #### The Gemma 4 E2B decoder
 
