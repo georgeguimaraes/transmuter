@@ -122,7 +122,7 @@ model = Transmuter.load!(
 )
 ```
 
-With `backend: EMLX.Backend`, Transmuter keeps the 4-bit weights packed as MLX quantized tensors. MLX calls `mx::quantized_matmul` directly on the packed weights, so the float weights never exist in memory. On every other backend, such as EXLA, the weights become `{N, K}` float tensors when the model loads, so each forward pass runs one matmul for each weight and does not unpack it. These float weights take about 4 bytes per weight: Qwen3-1.7B q4 takes about 6.9 GB, and a 4B q4 model needs about 16 GB. With `compute_type: :f16` or `:bf16`, these weights and the other f32 params take 2 bytes per weight: on EXLA CUDA, Qwen3-1.7B q4 takes 3.45 GB, and Phi-4-mini q4 takes 8.05 GB. A model loaded without a backend dequantizes the weights in the graph on each forward pass. See [Backends and performance](backends_and_performance.md).
+On the EMLX GPU, Transmuter keeps the 4-bit and 8-bit weights packed as MLX quantized tensors. MLX calls `mx::quantized_matmul` directly on the packed weights, so the float weights never exist in memory. On every other backend, such as EXLA, the weights become float weights when the model loads. [4-bit and 8-bit weights on the EMLX CPU and on other backends](backends_and_performance.md#4-bit-and-8-bit-weights-on-the-emlx-cpu-and-on-other-backends) gives their memory and their speed.
 
 Performance comparison on Apple silicon GPU, one forward pass of 8 tokens:
 
@@ -132,16 +132,6 @@ Performance comparison on Apple silicon GPU, one forward pass of 8 tokens:
 | Qwen3-0.6B q4, dequantized in the graph | 876 MB | 1,612 MB | 64 ms |
 | Qwen3-0.6B q4, packed on EMLX | 981 MB | 1,005 MB | 28 ms |
 
-## Half-precision exports
+## Half-precision and int8 exports
 
-Half-precision exports (`model_fp16.onnx`) run in native f16 by default. Many fp16 decoder exports write RMSNorm as separate operators (`Pow`, `ReduceMean`, `Add`, `Sqrt`). In native f16, `Pow` overflows for values above 256. When the model loads, `Transmuter.Fusion` replaces the subgraphs that it recognizes with one normalization operator, which runs in f32. Use `compute_type: :f32` to run the model in f32, as ONNX Runtime on the CPU does:
-
-```elixir
-model = Transmuter.load!({:hf, repo, "onnx/model_fp16.onnx"}, compute_type: :f32)
-```
-
-See [Backends and Performance](backends_and_performance.md) for more on compute types.
-
-## Dynamic int8 precision
-
-Dynamic int8 exports quantize each activation at runtime. A change of one f32 rounding step can move a value to the next int8 step, and the next layers make that change larger. Compare an int8 model with its own noise, not with a float model.
+Half-precision exports run in native f16 by default, and `compute_type: :f32` runs them in f32. Dynamic int8 exports quantize each activation when the model runs, so their results change with very small float differences. See [Compute types](backends_and_performance.md#compute-types) and [Dynamic 8-bit quantization](backends_and_performance.md#dynamic-8-bit-quantization).

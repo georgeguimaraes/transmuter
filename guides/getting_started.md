@@ -6,38 +6,7 @@ For text, image and speech models, the servings of `Transmuter.Text`, `Transmute
 
 ## Installation
 
-Add Transmuter and a backend to your dependencies in `mix.exs`.
-
-For Apple silicon, use EMLX:
-
-```elixir
-def deps do
-  [
-    {:transmuter, "~> 3.0"},
-    {:emlx, "~> 0.6"}
-  ]
-end
-```
-
-For NVIDIA GPUs, use EXLA:
-
-```elixir
-def deps do
-  [
-    {:transmuter, "~> 3.0"},
-    {:exla, "~> 1.1"}
-  ]
-end
-```
-
-The servings need the optional `tokenizers` package for text, and `stb_image` to read image files:
-
-```elixir
-{:tokenizers, "~> 0.5"},
-{:stb_image, "~> 1.0"}
-```
-
-Run `mix deps.get` to install.
+Add Transmuter, a backend and the optional packages to your dependencies, as [Installation](../README.md#installation) shows. Then run `mix deps.get`.
 
 ## Load a model
 
@@ -101,7 +70,7 @@ outputs = run.(inputs)
 hidden = outputs["last_hidden_state"]
 ```
 
-The returned function caches compiled shapes. When you call it with inputs of a different shape, it compiles those shapes on the first call and reuses them on later calls. Use `:cache_size` to set how many compiled shapes to keep per graph segment. The default is 8.
+The returned function caches compiled shapes. When you call it with inputs of a different shape, it compiles those shapes on the first call and reuses them on later calls. [Compiling and graph breaks](graph_breaks.md) explains the `:cache_size` option and the graph breaks.
 
 To use EXLA:
 

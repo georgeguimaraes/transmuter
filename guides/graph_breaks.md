@@ -81,7 +81,7 @@ run = Transmuter.compile(
 )
 ```
 
-Give static inputs as `Nx.BinaryBackend` tensors. Each new value of a static input compiles the model again.
+Give static inputs as `Nx.BinaryBackend` tensors.
 
 Common uses for static inputs:
 
@@ -116,16 +116,6 @@ The fill of a node gives its segment, and a red node is a graph break with its r
 From the command line, `mix transmuter.graph onnx-community/Kokoro-82M-v1.0-ONNX --run --open` calls the model once with inputs of ones and opens the view. The view loads no file from the network. Without `:inputs`, the view is static only and shows no segments.
 
 The `[:transmuter, :segment, :compile, :stop]` event also gives the reason of each break (see `Transmuter.Telemetry`). For the graph as the exporter wrote it, load the model with `fuse: false` and call `Transmuter.Graph.to_html/3` without `:inputs`, or run `mix transmuter.graph REPO --plain`.
-
-## Limit the number of compiled segments
-
-If the total number of compiled segments grows large (for example, with many unique audio lengths in Kokoro), set a `:cache_size` that matches the number of expected shapes:
-
-```elixir
-run = Transmuter.compile(model, inputs, compiler: EMLX, cache_size: 64)
-```
-
-When the cache is full, Transmuter removes the least recently used segment. A new audio length triggers one recompilation. Later calls with the same length reuse the compiled segment.
 
 ## Eager execution
 

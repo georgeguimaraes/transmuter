@@ -45,10 +45,6 @@ Compiled functions can only return `Nx.Tensor` values. To read a string or seque
 
 Random operators draw from `Nx.Random`. Each call of a compiled model draws new values. A node with a `seed` attribute draws the same values on each call.
 
-## Precision notes
-
-In native f16 and bf16 (the default), sums, normalizations, softmax, and attention scores run in f32 when the input is f16 or bf16. The output is cast back to f16 or bf16. This matches the precision behavior of standard transformer libraries. Use `compute_type: :f32` when loading to match ONNX Runtime on the CPU.
-
 ## Missing operators
 
 If you load a model and get an error about an unimplemented operator, open an issue on [GitHub](https://github.com/georgeguimaraes/transmuter) with the operator name and a link to the ONNX file.
