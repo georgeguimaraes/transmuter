@@ -43,6 +43,7 @@ defmodule Transmuter.Vision.ImageTextToText do
              :template_options,
              token_logprobs: false,
              decode_steps: 1,
+             image_buckets: [],
              defn_options: []
            ] ++ Hub.options()
 
@@ -79,8 +80,10 @@ defmodule Transmuter.Vision.ImageTextToText do
     # The processor reads its configuration before the larger models load, so a bad
     # configuration raises early. The Qwen2-VL processor needs the inputs of the vision encoder.
     model_opts = Keyword.take(opts, [:backend, :compute_type])
+    module = processor_module!(repo)
+    buckets = image_buckets!(module, Keyword.get(opts, :image_buckets, []))
     vision = Repo.load_component!(repo, "vision_encoder", :q4, model_opts)
-    {module, processor} = processor!(repo, vision, image_text)
+    {module, processor} = processor!(repo, module, vision, image_text, buckets)
     embed = Repo.load_component!(repo, "embed_tokens", :q8, model_opts)
     decoder_opts = [outputs: &Generation.outputs/1] ++ model_opts
     decoder = Repo.load_component!(repo, "decoder_model_merged", :q4, decoder_opts)
@@ -94,10 +97,7 @@ defmodule Transmuter.Vision.ImageTextToText do
       template = encoder_template({module, processor}, backend)
       encode = Transmuter.compile(vision, template, [cache_size: 64] ++ defn_options)
       encode = &Map.new(encode.(&1), fn {name, t} -> {name, evaluate(t)} end)
-      # Transmuter.compile/3 compiles only the segments before the first graph break of the
-      # encoder, such as the NonZero over the tiles of Idefics3, so one call compiles the
-      # others for the path of a real image before the first request.
-      encode.(template)
+      start_encoder({module, processor}, encode, template)
 
       fn
         tensors, _prompts when map_size(tensors) == 0 ->
@@ -170,6 +170,15 @@ defmodule Transmuter.Vision.ImageTextToText do
     inputs
   end
 
+  # Transmuter.compile/3 compiles only the segments before the first graph break of the
+  # encoder, such as the NonZero over the tiles of Idefics3, so a call with the template
+  # compiles the others for the path of a real image before the first request. The Qwen2-VL
+  # processor also compiles its buckets of patches, see Qwen2VLProcessor.start/3.
+  defp start_encoder({Qwen2VLProcessor, processor}, encode, template),
+    do: Qwen2VLProcessor.start(processor, encode, template)
+
+  defp start_encoder({_module, _processor}, encode, template), do: encode.(template)
+
   # The id of the image token from config.json and its text from the tokenizer.
   defp image_token!(repo, tokenizer) do
     id =
@@ -216,12 +225,28 @@ defmodule Transmuter.Vision.ImageTextToText do
   # then of preprocessor_config.json, then of tokenizer_config.json, then of config.json, then
   # the class of the model_type. The image processor of preprocessor_config.json, such as a
   # fast one, is an input of the processor.
-  defp processor!(repo, vision, image_text) do
-    case processor_module!(repo) do
-      Qwen2VLProcessor -> {Qwen2VLProcessor, Qwen2VLProcessor.load!(repo, inputs: vision.inputs)}
-      LlavaProcessor -> {LlavaProcessor, LlavaProcessor.load!(repo, image_token: image_text)}
-      module -> {module, module.load!(repo)}
+  defp processor!(repo, module, vision, image_text, buckets) do
+    case module do
+      Qwen2VLProcessor ->
+        processor = Qwen2VLProcessor.load!(repo, inputs: vision.inputs, buckets: buckets)
+        {Qwen2VLProcessor, processor}
+
+      LlavaProcessor ->
+        {LlavaProcessor, LlavaProcessor.load!(repo, image_token: image_text)}
+
+      module ->
+        {module, module.load!(repo)}
     end
+  end
+
+  # Only the Qwen2-VL processor pads the images to buckets of patches, see "Buckets of patches"
+  # in Transmuter.Vision.Qwen2VLProcessor.
+  defp image_buckets!(module, buckets) when module == Qwen2VLProcessor or buckets == [],
+    do: buckets
+
+  defp image_buckets!(module, _buckets) do
+    raise ArgumentError,
+          ":image_buckets needs the processor of Qwen2-VL, Qwen2.5-VL and Qwen3-VL (Transmuter.Vision.Qwen2VLProcessor), got: #{inspect(module)}"
   end
 
   @doc false
@@ -341,9 +366,10 @@ defmodule Transmuter.Vision.ImageTextToText do
     Tokenizer.ids(tokenizer, encoding)
   end
 
+  @doc false
   # The tensors of the processor on the host joined along their first axis, with rows of zeros
   # to `rows` rows, from their binaries.
-  defp join_padded(tensors = [first | _], rows) do
+  def join_padded(tensors = [first | _], rows) do
     [_rows | axes] = Tuple.to_list(Nx.shape(first))
     {_kind, bits} = type = Nx.type(first)
     count = Enum.sum_by(tensors, &Nx.axis_size(&1, 0))

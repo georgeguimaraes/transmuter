@@ -225,6 +225,25 @@ serving =
 
 The configuration of the repository picks the 8-bit vision encoder, the fp16 embeddings and the q4 decoder. The 8-bit vision encoder gives other features in Transmuter than in ONNX Runtime, so the generated text can be different. With the fp32 vision encoder (2.7 GB), the text is the same as the text of ONNX Runtime. The q4 decoder is 1 GB and the fp16 embeddings are 0.5 GB.
 
+The vision encoder of Qwen3-VL also compiles for each new image size, about 7 s on EXLA CUDA. With `image_buckets`, each image runs with a padding image up to the smallest bucket of patches that holds it, and each bucket compiles when the serving starts:
+
+```elixir
+serving =
+  Transmuter.Vision.image_text_to_text({:hf, "onnx-community/Qwen3-VL-2B-Instruct-ONNX"},
+    image_buckets: [512, 1024, 2048, 4096]
+  )
+```
+
+The padding is safe only when the vision encoder keeps the images of a call apart. With an encoder that is not safe, the features of an image change when it has padding.
+
+| Export | Safe | Reason |
+|---|---|---|
+| `onnx-community/Qwen3-VL-2B-Instruct-ONNX` | yes | Each attention has a mask that stops each patch from attending to the patches of other images. |
+| `onnx-community/Qwen2-VL-2B-Instruct` | no | The rotary positions come from the first row of the grid only, and the attention mask has one block. The 8-bit encoder also quantizes all patches of a call with one scale (`DynamicQuantizeLinear`). |
+| `onnx-community/Qwen2.5-VL-3B-Instruct-ONNX` | no | The rotary positions come from the first row of the grid, and the 4 layers with full attention have no mask. |
+
+Only the processor of Qwen2-VL, Qwen2.5-VL and Qwen3-VL takes `image_buckets`. With other models, the serving raises an `ArgumentError`. An image larger than the largest bucket runs alone and compiles for its size.
+
 With `compile: [batch_size: n]`, chats go into one batch when their number of images, tiles, patches or blocks rounds up to the same power of two. `Transmuter.Vision.image_text_to_text/2` tells which number each model counts. Rows of zeros fill each chat to that number. The vision encoder of SmolVLM removes the tiles of zeros, and the processor of Qwen2-VL gives the vision encoder only the patches of each image.
 
 ## Models with tensors

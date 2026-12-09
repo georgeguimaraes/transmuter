@@ -478,6 +478,14 @@ defmodule Transmuter.VisionTest do
     assert compiles.() == 0
   end
 
+  # The processor of SmolVLM, Idefics3, has no buckets, so the serving raises before it loads
+  # the models.
+  test "image_text_to_text raises for image buckets with a processor other than Qwen2-VL" do
+    assert_raise ArgumentError, ~r/:image_buckets needs .* got: Transmuter.Vision.Idefics3/, fn ->
+      Vision.image_text_to_text(@smolvlm, [image_buckets: [512]] ++ @opts)
+    end
+  end
+
   @qwen2_vl {:hf, "onnx-community/Qwen2-VL-2B-Instruct"}
 
   @tag ci_partition: 15
@@ -532,23 +540,27 @@ defmodule Transmuter.VisionTest do
 
     # Two batch rows, the wide and the tall image, with rows of zeros after each image. The
     # encoder gets each image alone, and each prompt gets the positions of the grid of its own
-    # image. Here the encoder gives the patches as the features.
+    # image. Here the encoder gives each 4 patches, which the merger joins, as one feature.
     batch =
       Map.new(
         ["pixel_values", "image_grid_thw"],
         &{&1, Nx.stack(Enum.map(rows, fn row -> row[&1] end))}
       )
 
-    encode = fn %{"pixel_values" => patches} -> %{"image_features" => patches} end
+    encode = fn %{"pixel_values" => patches} ->
+      %{"image_features" => Nx.reshape(patches, {:auto, 4 * 1176})}
+    end
+
     prompt = [1, 2 | List.duplicate(processor.image_token, 99)] ++ [3]
 
     %{image_features: features, position_ids: positions} =
       Qwen2VLProcessor.encode(processor, encode, batch, [prompt, prompt], nil)
 
     assert features ==
-             Nx.concatenate(
-               Enum.map(rows, &Nx.slice_along_axis(&1["pixel_values"], 0, 396, axis: 0))
-             )
+             rows
+             |> Enum.map(&Nx.slice_along_axis(&1["pixel_values"], 0, 396, axis: 0))
+             |> Nx.concatenate()
+             |> Nx.reshape({2 * 99, 4 * 1176})
 
     assert positions == [
              Qwen2VLProcessor.positions(processor, prompt, [[1, 18, 22]]),
@@ -1548,6 +1560,7 @@ defmodule Transmuter.VisionLargeModelTest do
   ]
 
   alias Transmuter.{Vision, VisionTest}
+  alias Transmuter.Vision.Qwen2VLProcessor
 
   @image StbImage.read_file!(Path.expand("../fixtures/cats.png", __DIR__))
   @smolvlm {:hf, "HuggingFaceTB/SmolVLM-256M-Instruct"}
@@ -1780,6 +1793,75 @@ defmodule Transmuter.VisionLargeModelTest do
     alone = Nx.Serving.run(Vision.image_text_to_text(@smolvlm, opts), chats)
     batched = Vision.image_text_to_text(@smolvlm, [compile: [batch_size: 2]] ++ opts)
     assert Nx.Serving.run(batched, chats) == alone
+  end
+
+  # The q4 vision encoder of Qwen3-VL masks the patches of other images, so the padding of a
+  # bucket keeps the features of each image. The 320x240 image gives a grid of 16x20 patches,
+  # and its crop of 240x200 pixels a grid of 18x16, so the two images have other counts of
+  # patches and other largest sides. Both run in the bucket of 512 patches, which start/3
+  # compiled.
+  @tag :large_model
+  test "the Qwen2-VL processor runs the images of Qwen3-VL in buckets that compile at the start" do
+    repo = Transmuter.Repo.load!(@qwen3_vl)
+
+    vision =
+      Transmuter.Repo.load_component!(repo, "vision_encoder", :q4, backend: @opts[:backend])
+
+    buckets = [512, 1024, 2048, 4096]
+    processor = Qwen2VLProcessor.load!(repo, inputs: vision.inputs, buckets: buckets)
+    image = StbImage.to_nx(@image)
+
+    [wide, crop] =
+      for image <- [image, Nx.slice(image, [0, 0, 0], [240, 200, 3])] do
+        {tensors, _text} = Qwen2VLProcessor.process_on_host(processor, image, @opts[:backend])
+        tensors
+      end
+
+    assert Enum.map([wide, crop], &Nx.to_list(&1["image_grid_thw"])) == [
+             [[1, 16, 20]],
+             [[1, 18, 16]]
+           ]
+
+    template = %{
+      "pixel_values" => wide["pixel_values"],
+      processor.grid_input => wide["image_grid_thw"]
+    }
+
+    encode = Transmuter.compile(vision, template, [cache_size: 64] ++ @opts[:defn_options])
+    Qwen2VLProcessor.start(processor, encode, template)
+
+    tensors =
+      Map.new(["pixel_values", "image_grid_thw"], fn name ->
+        {name, Nx.new_axis(Nx.concatenate([wide[name], crop[name]]), 0)}
+      end)
+
+    handler = "qwen3-vl-buckets-#{inspect(self())}"
+    test_pid = self()
+
+    :telemetry.attach(
+      handler,
+      [:transmuter, :cache, :miss],
+      fn _event, _m, metadata, _ ->
+        if match?({:hf, "onnx-community/Qwen3-VL-2B-Instruct-ONNX", _file}, metadata.source),
+          do: send(test_pid, {:miss, metadata.shapes})
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+    %{image_features: features} = Qwen2VLProcessor.encode(processor, encode, tensors, [[]], nil)
+    :telemetry.detach(handler)
+    refute_received {:miss, _shapes}
+
+    # Each image alone, a call of its own shape. The features with padding are equal on EMLX.
+    # On EXLA CUDA, the matmuls of the bucket have other shapes, and the features differ by
+    # 2.2e-4, 1.5e-5 of the largest feature.
+    alone = %{processor | buckets: []}
+    %{image_features: expected} = Qwen2VLProcessor.encode(alone, encode, tensors, [[]], nil)
+    assert Nx.shape(features) == {80 + 72, 2048}
+    scale = expected |> Nx.abs() |> Nx.reduce_max() |> Nx.to_number()
+    diff = features |> Nx.subtract(expected) |> Nx.abs() |> Nx.reduce_max() |> Nx.to_number()
+    assert diff <= 1.0e-4 * scale, "the padding changes the features by #{diff}"
   end
 
   # The reference is ONNX Runtime on the same files: the fp32 vision encoder, the fp16

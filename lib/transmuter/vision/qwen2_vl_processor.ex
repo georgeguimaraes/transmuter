@@ -12,9 +12,25 @@ defmodule Transmuter.Vision.Qwen2VLProcessor do
   The grid of an image is `[1, height / patch_size, width / patch_size]`, as `image_grid_thw` of Python transformers. In the prompt, each image is a placeholder `<|image_pad|>`, which becomes one `<|image_pad|>` for each feature: the number of patches divided by 4.
 
   The image tokens of the prompt take 3-D positions for M-RoPE, as `get_rope_index` of Python transformers. The text tokens have the same position on the 3 axes. The image tokens of an image have the positions of their frame, row and column after the text before them, and the text after the image continues from the largest of these positions.
+
+  ## Buckets of patches
+
+  The vision encoder compiles for each count of patches, and the export of Qwen3-VL also for each largest side of the grids, because a `Range` over that side makes a graph break. A compile takes about 7 s on EXLA CUDA. With `:buckets`, each image runs with padding up to a bucket: the smallest bucket that holds the patches of the image and of a padding image. The grid of the call has 3 rows:
+
+    1. the grid of the image;
+    2. a padding image of zeros, of `merge_size` rows of patches, which fills the bucket;
+    3. an image of no frames and no patches, whose side is the bucket divided by `merge_size`. Each image and padding image of the bucket has a smaller side, so the largest side of the grids is the same for all calls of the bucket.
+
+  The images of a bucket thus share one compiled shape, and `start/3` compiles each bucket when the encoder starts. An image that no bucket holds runs alone, with a compile for each new shape.
+
+  The padding is safe only when the features of an image do not depend on the other images of the call. With an encoder that is not safe, the features of an image change when it has padding.
+
+    * Qwen3-VL (`onnx-community/Qwen3-VL-2B-Instruct-ONNX`) is safe. Each attention of its vision encoder has a mask that stops each patch from attending to the patches of other images.
+    * Qwen2-VL (`onnx-community/Qwen2-VL-2B-Instruct`) is not safe. Its vision encoder computes the rotary positions from the first row of the grid only, and the mask of each attention has one block, for the first image. The 8-bit encoder also quantizes all patches of a call with one scale (`DynamicQuantizeLinear`).
+    * Qwen2.5-VL (`onnx-community/Qwen2.5-VL-3B-Instruct-ONNX`) is not safe. Its vision encoder takes the rotary positions from the first row of the grid, and its 4 layers with full attention have no mask.
   """
 
-  alias Transmuter.{Featurizer, Hub, Repo}
+  alias Transmuter.{Featurizer, Hub, Repo, Serving}
   alias Transmuter.Vision.ImageTextToText
 
   defstruct [
@@ -26,7 +42,8 @@ defmodule Transmuter.Vision.Qwen2VLProcessor do
     :merge_size,
     :temporal_patch_size,
     :image_token,
-    :grid_input
+    :grid_input,
+    buckets: []
   ]
 
   @placeholder "<|image_pad|>"
@@ -37,9 +54,11 @@ defmodule Transmuter.Vision.Qwen2VLProcessor do
   ## Options
 
     * `:inputs` - the input names of the vision encoder, such as `model.inputs` of the `vision_encoder` component. The input whose name ends in `grid_thw` takes the grid: `"grid_thw"` in the export of Qwen2-VL, and `"image_grid_thw"` in the export of Qwen3-VL. The default is `["pixel_values", "grid_thw"]`.
+    * `:buckets` - the counts of patches that the images pad to, such as `[512, 1024, 2048, 4096]` (see "Buckets of patches"). Each count must be a positive multiple of `merge_size ** 2`. The default is `[]`: each image runs alone.
   """
   def load!(repo, opts \\ []) do
-    inputs = Keyword.validate!(opts, inputs: ["pixel_values", "grid_thw"])[:inputs]
+    opts = Keyword.validate!(opts, inputs: ["pixel_values", "grid_thw"], buckets: [])
+    inputs = opts[:inputs]
 
     grid_input =
       Enum.find(inputs, &String.ends_with?(&1, "grid_thw")) ||
@@ -53,6 +72,7 @@ defmodule Transmuter.Vision.Qwen2VLProcessor do
     # The defaults are those of Python transformers. The featurizer gives the bicubic resample
     # of Qwen2VLImageProcessor. min_pixels and max_pixels take precedence over the size.
     size = config["size"] || %{}
+    merge = config["merge_size"] || 2
 
     %__MODULE__{
       featurizer: config |> Map.put("do_resize", false) |> Map.delete("size") |> Featurizer.new(),
@@ -60,11 +80,25 @@ defmodule Transmuter.Vision.Qwen2VLProcessor do
       min_pixels: config["min_pixels"] || size["shortest_edge"] || 56 * 56,
       max_pixels: config["max_pixels"] || size["longest_edge"] || 28 * 28 * 1280,
       patch_size: config["patch_size"] || 14,
-      merge_size: config["merge_size"] || 2,
+      merge_size: merge,
       temporal_patch_size: config["temporal_patch_size"] || 2,
       image_token: Repo.image_token_id(repo),
-      grid_input: grid_input
+      grid_input: grid_input,
+      buckets: buckets!(opts[:buckets], merge)
     }
+  end
+
+  # The padding image and the image of no patches of a bucket have merge_size rows of patches,
+  # so a bucket is a multiple of merge_size ** 2, as the patches of each image are.
+  defp buckets!(buckets, merge) do
+    valid? = &(is_integer(&1) and &1 > 0 and rem(&1, merge ** 2) == 0)
+
+    unless is_list(buckets) and Enum.all?(buckets, valid?) do
+      raise ArgumentError,
+            "the buckets must be positive multiples of merge_size ** 2 (#{merge ** 2}), got: #{inspect(buckets)}"
+    end
+
+    buckets |> Enum.uniq() |> Enum.sort()
   end
 
   @doc """
@@ -118,21 +152,21 @@ defmodule Transmuter.Vision.Qwen2VLProcessor do
 
   `tensors` has the `"pixel_values"` of each row, of shape `{batch, rows, values}`, and the `"image_grid_thw"` of each row, of shape `{batch, rows, 3}`. Rows of zeros follow the patches and the grids of the images. `prompts` are the token ids of each row.
 
-  The export of the vision encoder of Qwen2-VL computes the rotary positions of the patches for one image, so each image runs alone. Returns `%{image_features: features, position_ids: positions}`: the features of the images of all rows, in order, and the 3-D positions of each prompt.
+  Each image runs in its own call, with padding up to a bucket when the processor has buckets (see "Buckets of patches"). Returns `%{image_features: features, position_ids: positions}`: the features of the images of all rows, in order, and the 3-D positions of each prompt.
   """
   def encode(processor, encode, tensors, prompts, _backend) do
     %{"pixel_values" => pixels, "image_grid_thw" => grids} = tensors
     images = ImageTextToText.images(pixels, grids, &Enum.product/1)
 
-    features =
+    # All calls start before the first read, so on CUDA they wait in the queue of the device.
+    calls =
       for row <- images, {grid, pixels} <- row do
-        inputs = %{
-          "pixel_values" => pixels,
-          processor.grid_input => Nx.tensor([grid], type: :s64, backend: Nx.BinaryBackend)
-        }
-
-        encode.(inputs)["image_features"]
+        {inputs, count} = encoder_inputs(processor, grid, pixels)
+        {encode.(inputs)["image_features"], count}
       end
+
+    features =
+      Enum.map(calls, fn {features, count} -> ImageTextToText.host_rows(features, 0, count) end)
 
     # The padding rows of a batch have prompts and no tensors.
     grids = Enum.map(images, fn row -> Enum.map(row, &elem(&1, 0)) end)
@@ -142,6 +176,60 @@ defmodule Transmuter.Vision.Qwen2VLProcessor do
       image_features: ImageTextToText.join_rows(features),
       position_ids: Enum.zip_with(prompts, grids, &positions(processor, &1, &2))
     }
+  end
+
+  @doc """
+  Runs the vision encoder `encode` of a server for the first time, with `template`, the inputs of the example image from `encode/5`. With buckets, each bucket compiles here, one for each scheduler at a time, so no request waits for a compile of an image that a bucket holds (see "Buckets of patches").
+  """
+  def start(%{buckets: []}, encode, template), do: encode.(template)
+
+  def start(processor, encode, template) do
+    [grid | _padding] = Nx.to_list(template[processor.grid_input])
+    pixels = Nx.slice_along_axis(template["pixel_values"], 0, Enum.product(grid), axis: 0)
+
+    # The calls run on the queue of the caller, as the compiles of
+    # Transmuter.Generation.compile_steps/4.
+    queue = Serving.caller_queue()
+
+    processor.buckets
+    |> Task.async_stream(
+      fn bucket ->
+        Serving.bind_queue(queue)
+        image_features(%{processor | buckets: [bucket]}, encode, grid, pixels)
+      end,
+      max_concurrency: System.schedulers_online(),
+      ordered: false,
+      timeout: :infinity
+    )
+    |> Stream.run()
+  end
+
+  defp image_features(processor, encode, grid, pixels) do
+    {inputs, count} = encoder_inputs(processor, grid, pixels)
+    ImageTextToText.host_rows(encode.(inputs)["image_features"], 0, count)
+  end
+
+  # The inputs of the encoder for an image of `grid` and `pixels` on the host, and the count of
+  # its features: the image alone, or with padding up to the smallest bucket that holds it (see
+  # "Buckets of patches"). The patches of an image and of a bucket are multiples of
+  # merge_size ** 2, so the padding image has merge_size rows of a multiple of merge_size
+  # patches.
+  defp encoder_inputs(processor, grid, pixels) do
+    %{merge_size: merge, grid_input: input} = processor
+    patches = Enum.product(grid)
+
+    {pixels, grids} =
+      case Enum.find(processor.buckets, &(&1 >= patches + merge ** 2)) do
+        nil ->
+          {pixels, [grid]}
+
+        bucket ->
+          padding = [[1, merge, div(bucket - patches, merge)], [0, merge, div(bucket, merge)]]
+          {ImageTextToText.join_padded([pixels], bucket), [grid | padding]}
+      end
+
+    grids = Nx.tensor(grids, type: :s64, backend: Nx.BinaryBackend)
+    {%{"pixel_values" => pixels, input => grids}, div(patches, merge ** 2)}
   end
 
   @doc """

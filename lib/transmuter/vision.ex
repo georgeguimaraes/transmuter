@@ -344,6 +344,8 @@ defmodule Transmuter.Vision do
 
     * `:max_new_tokens`, `:strategy`, `:num_beams`, `:length_penalty`, `:early_stopping`, `:temperature`, `:top_k`, `:top_p`, `:repetition_penalty`, `:seed`, `:template_options`, `:token_logprobs`, `:decode_steps`, `:stream` and `:stream_done` - as in `Transmuter.Text.generation/2`.
 
+    * `:image_buckets` - the counts of patches that the vision encoder of `Qwen2VLProcessor` pads each image to, such as `[512, 1024, 2048, 4096]`. Each bucket compiles when the serving starts, so an image that a bucket holds does not compile the encoder again. The default is `[]`: each image runs alone, and the encoder compiles for each new image size. Use the buckets only with Qwen3-VL. With Qwen2-VL and Qwen2.5-VL, the features of an image change when it has padding. See "Buckets of patches" in `Transmuter.Vision.Qwen2VLProcessor`. Other processors raise an `ArgumentError` with buckets.
+
     * `:tokenizer` - a tokenizer from `Transmuter.Tokenizer.load!/2`, to use in place of the tokenizer of the repository.
 
   The serving needs the optional `tokenizers` and `otera` dependencies. The other options are those of the module documentation, but `:model` and `:featurizer` do not apply, because the task has three models and its own image processor.
