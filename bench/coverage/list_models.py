@@ -1,9 +1,9 @@
-"""Print the tables of the tested models for the README. Usage: list_models.py [cases_dir ...]
+"""Print the tables of the tested models for guides/tested_models.md. Usage: list_models.py [cases_dir ...]
 
 tested_models.json keeps one entry for each model that a coverage run compared with ONNX Runtime.
 The models of the given case dirs get new entries, and the entries of the other models stay.
 end_to_end.json keeps the checks that ran a model from input to final result. A check with a
-"repo" goes in the row of that tested model. A "difference" or a "note" links to its README heading.
+"repo" goes in the row of that tested model. A "difference" or a "note" links to its heading in that guide.
 """
 import json, math, os, re, sys
 from collections import defaultdict
@@ -12,7 +12,7 @@ import onnx
 from onnx import helper
 
 PRECISION = re.compile(r"(_no_gather)?_(q4f16|q4|q8|fp16|int8|uint8|quantized|bnb4)$")
-# Precision variants differ from ONNX Runtime by rounding noise, see "Precision and quantization".
+# Precision variants differ from ONNX Runtime by rounding noise, see "Models" in guides/tested_models.md.
 NOISY = re.compile(r"_(q4f16|fp16|int8|uint8|quantized)$")
 INT4_TYPES = {onnx.TensorProto.INT4, onnx.TensorProto.UINT4}
 DECODER = re.compile(r"^decoder(_with_past)?_model(_merged)?$")
@@ -125,8 +125,9 @@ def link(entry):
     return text + (" (exported with Optimum)" if entry["exported"] else "")
 
 
+# The id that ExDoc gives a heading.
 def anchor(heading):
-    return re.sub(r"[^a-z0-9 _-]", "", heading.lower()).replace(" ", "-")
+    return re.sub(r"\W+", "-", heading).strip("-").lower()
 
 
 repos = {}
@@ -162,7 +163,7 @@ for check in json.load(open(END_TO_END)):
         row["end_to_end"] += f" See [{check['name']}](#{anchor(check['name'])})."
         notes.append(check)
 
-print("### Tested models")
+print("## Models")
 print()
 print('"Within noise" means a precision variant that differs from ONNX Runtime by its rounding noise. '
       '"Random" means a model that samples random values. "End to end" means a run from input to final result '
@@ -174,19 +175,16 @@ for row in rows.values():
 for area, _tasks in AREAS:
     group = sorted(area_rows[area], key=lambda r: r[:2])
     print()
-    print("<details>")
-    print(f"<summary>{area}: {len(group)} model{'s' if len(group) != 1 else ''}</summary>")
+    print(f"### {area}: {len(group)} model{'s' if len(group) != 1 else ''}")
     print()
     print("| Model | Task | Parameters | Files | Tensors against ONNX Runtime | End to end |")
     print("|---|---|---|---|---|---|")
     for _order, _name, r in group:
         print(f"| {r['model']} | {r['task']} | {r['parameters']} | {r['files']} | {r['tensors']} | {r['end_to_end']} |")
-    print()
-    print("</details>")
 print()
-print("### End-to-end notes")
+print("## End-to-end notes")
 for check in notes:
     print()
-    print(f"#### {check['name']}")
+    print(f"### {check['name']}")
     print()
     print(f"{check['check']} {check['note']}")
