@@ -405,6 +405,57 @@ defmodule Transmuter.FusionTest do
     end
   end
 
+  # The GPT-J exports read rows of their rotary table with GatherElements: Expand and Tile repeat
+  # the table to the batch of the positions, and Unsqueeze(positions, -1) to the width of the
+  # table, which comes from a Shape. That is a Gather of the table at the positions. With a
+  # repeat of 2 on the last axis of the index, GatherElements reads 2 of the 4 columns of each
+  # row, so the graph keeps it.
+  test "a GatherElements that reads rows of a table becomes a Gather", %{tmp_dir: dir} do
+    one = %TensorProto{dims: [1], data_type: 7, int64_data: [1]}
+    ones = %AttributeProto{name: "value", type: :TENSOR, t: one}
+
+    read = fn repeats ->
+      [
+        node("Reshape", ["p", "rows"], ["positions"]),
+        node("Shape", ["positions"], ["positions_shape"]),
+        node("Gather", ["positions_shape", "zero"], ["batch"]),
+        node("Unsqueeze", ["batch", "axis_0"], ["batch_row"]),
+        node("Concat", ["batch_row", "one", "one"], ["table_repeats"], axis: 0),
+        node("Shape", ["table_repeats"], ["repeats_size"]),
+        %{node("ConstantOfShape", ["repeats_size"], ["ones"]) | attribute: [ones]},
+        node("Expand", ["table", "ones"], ["table_3d"]),
+        node("Tile", ["table_3d", "table_repeats"], ["table_rows"]),
+        node("Shape", ["table_rows"], ["table_shape"]),
+        node("Gather", ["table_shape", "two"], ["width"]),
+        node("Unsqueeze", ["width", "axis_0"], ["width_row"]),
+        node("Concat", ["one", "one", "width_row"], ["width_repeats"], axis: 0),
+        node("Unsqueeze", ["positions", "last_axis"], ["column"]),
+        node("Expand", ["column", "ones"], ["index_3d"]),
+        node("Tile", ["index_3d", repeats], ["index"]),
+        node("GatherElements", ["table_rows", "index"], ["y"], axis: 1)
+      ]
+    end
+
+    constants = %{
+      "table" => Nx.iota({6, 4}, type: :f32) |> Nx.multiply(0.5),
+      "rows" => Nx.tensor([2, -1], type: :s64),
+      "zero" => Nx.tensor(0, type: :s64),
+      "two" => Nx.tensor(2, type: :s64),
+      "one" => Nx.tensor([1], type: :s64),
+      "axis_0" => Nx.tensor([0], type: :s64),
+      "last_axis" => Nx.tensor([-1], type: :s64),
+      "half" => Nx.tensor([1, 1, 2], type: :s64)
+    }
+
+    model = write(dir, read.("width_repeats"), constants, ["p"], ["y"])
+    gather = Enum.find(Transmuter.load!(model).nodes, &(&1.output == ["y"]))
+    assert {gather.op_type, gather.input} == {"Gather", ["table", "positions"]}
+    assert_same_outputs(model, %{"p" => Nx.tensor([5, 0, 3, 1, 4, 2], type: :s64)})
+
+    model = write(dir, read.("half"), constants, ["p"], ["y"])
+    assert "GatherElements" in ops(model)
+  end
+
   # q, k and v read x, but another node also reads the weight of v, so its matmul stays. The
   # merge happens when the model moves to a backend.
   test "matmuls that read one input become one MatMul and a Split", %{tmp_dir: dir} do

@@ -2722,7 +2722,7 @@ defmodule Transmuter.GenerationBitsTest do
   import ExUnit.CaptureLog
 
   alias Transmuter.{Generation, GraphBreaks}
-  alias Transmuter.Onnx.{AttributeProto, GraphProto, NodeProto, ValueInfoProto}
+  alias Transmuter.Onnx.{AttributeProto, GraphProto, NodeProto, TensorProto, ValueInfoProto}
 
   # The lm_head computes the logits of one position of each row, at the position that the
   # input transmuter.logit_index gives, through the softcap of Gemma. An export that declares
@@ -2877,6 +2877,11 @@ defmodule Transmuter.GenerationBitsTest do
   #     {batch, 1, 1}.
   #   * column - the cast reads [n, 1] positions, so the offset is {batch, 1, 1}, one axis more
   #     than the positions, and the batch is a new axis 0 for each rank.
+  #   * gathered - the sinusoid comes from a static table, as the rotary table of the GPT-J
+  #     exports: GatherElements reads the table that Expand and Tile repeat to the batch of the
+  #     [1, n] positions, at the positions that Expand and Tile repeat on the last axis. The
+  #     load reads it as a Gather of the table at the positions (see Transmuter.Fusion), so the
+  #     offset is {batch, 1}.
   #   * reshaped - a Reshape to a static shape after the cast stops the lift, so the decoder
   #     keeps a cache of exact length (:grow).
   #   * sliced - the length of the past comes from a Shape with start 2, which the rewrite does
@@ -2896,6 +2901,7 @@ defmodule Transmuter.GenerationBitsTest do
         rank_1: :in_place,
         export: :in_place,
         column: :in_place,
+        gathered: :in_place,
         reshaped: :grow,
         sliced: :grow,
         unknown: :grow,
@@ -3111,6 +3117,78 @@ defmodule Transmuter.GenerationBitsTest do
       other ->
         [other]
     end)
+  end
+
+  # The sinusoid of 128 positions as a table, read as the GPT-J export reads its rotary table.
+  defp apertus_form(:gathered) do
+    concat = &%{gnode("Concat", &1, [&2]) | attribute: [int("axis", 0)]}
+    ones = %TensorProto{dims: [1], data_type: 7, int64_data: [1]}
+
+    filled = fn sizes, out ->
+      value = %AttributeProto{name: "value", type: :TENSOR, t: ones}
+
+      [
+        gnode("Shape", [sizes], [out <> "_size"]),
+        %{gnode("ConstantOfShape", [out <> "_size"], [out]) | attribute: [value]}
+      ]
+    end
+
+    rotary =
+      [
+        gnode("Unsqueeze", ["positions", "axis_0"], ["token_positions"]),
+        gnode("Shape", ["token_positions"], ["token_shape"]),
+        gnode("Gather", ["token_shape", "zero"], ["token_batch"]),
+        gnode("Unsqueeze", ["token_batch", "axis_0"], ["token_rows"]),
+        concat.(["token_rows", "axis_1", "axis_1"], "table_repeats")
+      ] ++
+        filled.("table_repeats", "table_ones") ++
+        [
+          gnode("Expand", ["sinusoid", "table_ones"], ["table_3d"]),
+          gnode("Tile", ["table_3d", "table_repeats"], ["table_rows"]),
+          gnode("Unsqueeze", ["token_positions", "last_axis"], ["position_column"]),
+          gnode("Shape", ["table_rows"], ["table_shape"]),
+          gnode("Gather", ["table_shape", "two"], ["table_width"]),
+          gnode("Unsqueeze", ["table_width", "axis_0"], ["width_row"]),
+          concat.(["axis_1", "axis_1", "width_row"], "index_repeats")
+        ] ++
+        filled.("index_repeats", "index_ones") ++
+        [
+          gnode("Expand", ["position_column", "index_ones"], ["index_3d"]),
+          gnode("Tile", ["index_3d", "index_repeats"], ["position_index"]),
+          %{
+            gnode("GatherElements", ["table_rows", "position_index"], ["wave"])
+            | attribute: [int("axis", 1)]
+          }
+        ]
+
+    model =
+      replace_nodes(apertus_form(:rank_1), fn
+        %{name: "float_positions"} -> rotary
+        %{name: name} when name in ["column", "angles", "wave"] -> []
+        other -> [other]
+      end)
+
+    rows = Nx.iota({128, 1}, type: :f32, backend: Nx.BinaryBackend)
+    sinusoid = Nx.sin(Nx.multiply(rows, model.params["freq"]))
+    static = Map.put(model.static, "last_axis", host([-1]))
+
+    # The load reads the table with a Gather (see Transmuter.Fusion), from the extents of the
+    # table and the values of the static shapes.
+    shapes =
+      for {name, t} <- static do
+        dims = Tuple.to_list(Nx.shape(t))
+        %TensorProto{name: name, dims: dims, data_type: 7, int64_data: Nx.to_flat_list(t)}
+      end
+
+    table = %TensorProto{name: "sinusoid", dims: [128, 8], data_type: 1}
+    graph = %GraphProto{node: model.nodes, initializer: [table | shapes]}
+
+    %{
+      model
+      | nodes: Transmuter.Fusion.graph(graph, model.opset).node,
+        params: Map.put(model.params, "sinusoid", sinusoid),
+        static: static
+    }
   end
 
   # A Reshape to a static shape in place of the Unsqueeze on axis 1.

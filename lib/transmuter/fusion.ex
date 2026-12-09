@@ -1,12 +1,18 @@
 defmodule Transmuter.Fusion do
   @moduledoc """
-  Replaces normalizations and attention cores that an export writes as separate operators with one operator.
+  Replaces normalizations and attention cores that an export writes as separate operators with one operator, and a `GatherElements` that reads rows of a table with a `Gather`.
 
   Many exports, for example from Optimum, write RMSNorm, LayerNorm and the attention core with primitive operators. `Transmuter.load!/2` replaces these subgraphs:
 
     * `Pow(x, 2)`, `ReduceMean`, `Add(eps)`, `Sqrt`, then `x / sqrt`, `x * (1 / sqrt)` or `x * Reciprocal(sqrt)`, then `Mul(weight)` becomes `SimplifiedLayerNormalization`.
     * `ReduceMean`, `Sub`, the RMSNorm of the difference, then `Mul(gamma)` and `Add(beta)` becomes `LayerNormalization`.
     * `MatMul(q, k)`, an optional `Mul` or `Div` by a scale, optional `Cast`s to float types, an optional `Where(keep, scores, fill)` (also before a constant scale, as in GPT-J exports), an optional `Add(mask)`, optional `Cast`s to float types, `Softmax`, optional `Cast`s to float types, an optional pair of `Reshape` and `MatMul(probabilities, v)` becomes `AttentionCore` (see `Transmuter.Ops.Transformer`). GPT-2 exports write the attention core in this way, T5 exports cast the masked scores, and llama2.c exports cast the probabilities two times. When q and k are both a `Mul` by a factor, as the scaled q and k of `scaled_dot_product_attention` in the Florence-2 and moonshine exports, the factors become inputs of `AttentionCore`.
+
+  `Transmuter.load!/2` also replaces a `GatherElements` that reads rows of a table with a `Gather`. `GatherElements(data, index, axis)` gives `out[..., j, k] = data[..., index[..., j, k], k]`, and `Gather(t, q)` gives `out[..., j, k] = t[q[..., j], k]`. The two are equal when the data repeats a value t only on the axes before `axis`, and the index repeats a value q only on the axes after `axis`. The GPT-J exports read their rotary table in this way: Expand and Tile repeat the static table to the batch, and they repeat `Unsqueeze(positions, -1)` to the width of the table. A `Gather` of a static table at the positions is a position read that `Transmuter.Generation.MergedDecoder` knows, so such a decoder can run with a KV buffer. The rewrite uses the static extents that the constants and the shape operators give (`Shape`, `Gather`, `Concat`, `Unsqueeze`, `ConstantOfShape`, `Range`, `Expand`, `Tile` and `Reshape`), with an unknown extent for a dynamic size. It holds when:
+
+    * Expand and Tile give the data from t, t has the axes of the data from `axis` on, and the data has the extents of t on these axes.
+    * Expand and Tile give the index from `Unsqueeze(q, the axes after axis)`, of the rank of the data, with a shape or repeats of 1 on `axis` and on the axes before it. When `axis` is the last axis, the index itself is q.
+    * The index has the extents of t on the axes after `axis`. `Gather` gives the full rows of t, and `GatherElements` gives as many values as the index has. An extent that differs or that is not known keeps the `GatherElements`.
 
   The operators then use the fused kernels of `EMLX.Fast` on EMLX (see `Transmuter.Ops.emlx?/1`), and every other backend runs the same function as before.
 
@@ -116,6 +122,7 @@ defmodule Transmuter.Fusion do
       %{op_type: "Mul"} -> rms_norm(ctx, node)
       %{op_type: "Add"} -> layer_norm(ctx, node)
       %{op_type: "MatMul"} -> attention(ctx, node)
+      %{op_type: "GatherElements"} -> gather_elements(ctx, node)
       _ -> nil
     end
   end
@@ -349,6 +356,224 @@ defmodule Transmuter.Fusion do
         Enum.find_value(orders(node.input), {scores, 1.0, "", []}, fn [product, factor] ->
           if c = float_scalar(ctx, factor), do: {product, c, "", [node]}
         end)
+    end
+  end
+
+  # GatherElements on axis a is Gather(t, q) when the data repeats t only on the axes before a
+  # and the index repeats q only on the axes after a (see the module doc).
+  defp gather_elements(ctx, node = %{input: [data, index]}) do
+    {table, _sizes} = repeated(ctx, data)
+    {unit, sizes} = repeated(ctx, index)
+
+    with [_ | _] = data_extents <- extents(ctx, data),
+         rank = length(data_extents),
+         axis = Ops.attr(node, "axis", 0),
+         axis = if(axis < 0, do: axis + rank, else: axis),
+         table_extents when length(table_extents) == rank - axis <- extents(ctx, table),
+         true <- Enum.all?(table_extents, &is_integer/1),
+         true <- Enum.drop(data_extents, axis) == table_extents,
+         true <- length(extents(ctx, unit) || []) == rank,
+         index_extents when length(index_extents) == rank <- extents(ctx, index),
+         true <- Enum.drop(index_extents, axis + 1) == tl(table_extents),
+         true <- Enum.all?(sizes, &kept?(&1, rank, axis)),
+         positions when positions != nil <- squeezed(ctx, unit, rank, axis) do
+      gather = %NodeProto{
+        op_type: "Gather",
+        name: node.name,
+        input: [table, positions],
+        output: node.output
+      }
+
+      {gather, [node]}
+    else
+      _ -> nil
+    end
+  end
+
+  # The value that Expand and Tile repeat to name, and the shape of each Expand and the repeats
+  # of each Tile.
+  defp repeated(ctx, name) do
+    case ctx.producers[name] do
+      %{op_type: op, domain: domain, input: [x, sizes]}
+      when op in ["Expand", "Tile"] and domain in [nil, ""] ->
+        {core, all} = repeated(ctx, x)
+        {core, [values(ctx, sizes) | all]}
+
+      _ ->
+        {name, []}
+    end
+  end
+
+  # A shape of Expand or the repeats of Tile, aligned from the last axis, are 1 on the axes up
+  # to axis, so the index keeps the extents of its unit value there.
+  defp kept?(sizes, rank, axis) when is_list(sizes) and length(sizes) <= rank do
+    padded = List.duplicate(1, rank - length(sizes)) ++ sizes
+    Enum.all?(Enum.take(padded, axis + 1), &(&1 == 1))
+  end
+
+  defp kept?(_sizes, _rank, _axis), do: false
+
+  # The positions q of an index Unsqueeze(q, the axes after axis), or the index itself when
+  # axis is the last.
+  defp squeezed(_ctx, unit, rank, axis) when axis == rank - 1, do: unit
+
+  defp squeezed(ctx, unit, rank, axis) do
+    with node = %{input: [q | _]} <- op(ctx, unit, "Unsqueeze"),
+         [_ | _] = axes <- unsqueeze_axes(ctx, node),
+         true <-
+           Enum.sort(Enum.map(axes, &if(&1 < 0, do: &1 + rank, else: &1))) ==
+             Enum.to_list((axis + 1)..(rank - 1)) do
+      q
+    else
+      _ -> nil
+    end
+  end
+
+  defp unsqueeze_axes(ctx, node) do
+    case node.input do
+      [_x, axes] -> ints(ctx, axes)
+      [_x] -> Ops.attr(node, "axes")
+    end
+  end
+
+  # The extents of a value, an integer or :x for each axis, from the static shapes and the
+  # shapes that Shape, Gather, Concat, Unsqueeze and ConstantOfShape build, or nil when its
+  # rank is not known.
+  defp extents(ctx, name) do
+    case {ctx.constants[name], producer(ctx, name)} do
+      {%{dims: dims}, _node} -> dims
+      {nil, node = %{}} -> node_extents(ctx, node)
+      _other -> nil
+    end
+  end
+
+  defp node_extents(_ctx, %{op_type: "Range"}), do: [:x]
+
+  defp node_extents(ctx, %{op_type: op, output: [out]}) when op in ["Shape", "Concat"] do
+    with [_ | _] = values <- values(ctx, out), do: [length(values)]
+  end
+
+  defp node_extents(ctx, %{op_type: "ConstantOfShape", input: [shape]}), do: values(ctx, shape)
+
+  defp node_extents(ctx, node = %{op_type: "Unsqueeze", input: [x | _]}) do
+    with d when is_list(d) <- extents(ctx, x),
+         [_ | _] = axes <- unsqueeze_axes(ctx, node) do
+      rank = length(d) + length(axes)
+
+      axes
+      |> Enum.map(&if(&1 < 0, do: &1 + rank, else: &1))
+      |> Enum.sort()
+      |> Enum.reduce(d, &List.insert_at(&2, &1, 1))
+    end
+  end
+
+  defp node_extents(ctx, %{op_type: "Expand", input: [x, shape]}) do
+    with d when is_list(d) <- extents(ctx, x),
+         sizes when is_list(sizes) <- values(ctx, shape) do
+      rank = max(length(d), length(sizes))
+      pad = &(List.duplicate(1, rank - length(&1)) ++ &1)
+      Enum.zip_with(pad.(d), pad.(sizes), &broadcast_extent/2)
+    end
+  end
+
+  defp node_extents(ctx, %{op_type: "Tile", input: [x, repeats]}) do
+    with d when is_list(d) <- extents(ctx, x),
+         sizes when length(sizes) == length(d) <- values(ctx, repeats) do
+      Enum.zip_with(d, sizes, &if(is_integer(&1) and is_integer(&2), do: &1 * &2, else: :x))
+    end
+  end
+
+  # A size of 0 copies the extent of the input, unless allowzero is 1, and -1 is not known.
+  defp node_extents(ctx, node = %{op_type: "Reshape", input: [x, shape]}) do
+    d = extents(ctx, x) || []
+    copy? = Ops.attr(node, "allowzero", 0) == 0
+
+    if sizes = values(ctx, shape) do
+      sizes
+      |> Enum.with_index()
+      |> Enum.map(fn
+        {0, i} when copy? -> Enum.at(d, i, :x)
+        {size, _i} when is_integer(size) and size >= 0 -> size
+        _other -> :x
+      end)
+    end
+  end
+
+  defp node_extents(_ctx, _node), do: nil
+
+  defp broadcast_extent(1, b), do: b
+  defp broadcast_extent(a, 1), do: a
+  defp broadcast_extent(a, a), do: a
+  defp broadcast_extent(_a, _b), do: :x
+
+  # The values of a 1-D integer value, such as a shape, an integer or :x each.
+  defp values(ctx, name) do
+    node = producer(ctx, name)
+
+    case {ctx.constants[name], node && node.op_type} do
+      {%{dims: [_]}, _op} ->
+        ints(ctx, name)
+
+      {nil, "Shape"} when node.attribute == [] ->
+        extents(ctx, hd(node.input))
+
+      {nil, "Concat"} ->
+        parts = Enum.map(node.input, &values(ctx, &1))
+        if Enum.all?(parts), do: Enum.concat(parts)
+
+      {nil, "Unsqueeze"} ->
+        with [axis] when axis in [0, -1] <- unsqueeze_axes(ctx, node),
+             size when size != nil <- element(ctx, hd(node.input)),
+             do: [size]
+
+      {nil, op} when op in ["Cast", "Identity"] ->
+        values(ctx, hd(node.input))
+
+      {nil, "ConstantOfShape"} ->
+        with %{} = value <- Ops.attr(node, "value"),
+             [fill] <- Nx.to_flat_list(Ops.tensor(value)),
+             [size] when is_integer(size) <- values(ctx, hd(node.input)) do
+          List.duplicate(fill, size)
+        end
+
+      _other ->
+        nil
+    end
+  end
+
+  # The value of an integer scalar, or :x. One value of a shape whose extents are not known is
+  # :x.
+  defp element(ctx, name) do
+    node = producer(ctx, name)
+
+    case {ctx.constants[name], node && node.op_type} do
+      {%{dims: []}, _op} ->
+        with [value] <- ints(ctx, name), do: value
+
+      {nil, "Gather"} ->
+        [data, index] = node.input
+
+        with %{dims: []} <- ctx.constants[index],
+             [i] <- ints(ctx, index) do
+          case {values(ctx, data), op(ctx, data, "Shape")} do
+            {[_ | _] = all, _shape} -> Enum.at(all, i, :x)
+            {nil, %{}} -> :x
+            _other -> nil
+          end
+        end
+
+      {nil, op} when op in ["Cast", "Identity"] ->
+        element(ctx, hd(node.input))
+
+      _other ->
+        nil
+    end
+  end
+
+  defp producer(ctx, name) do
+    case ctx.producers[name] do
+      node = %{domain: domain} when domain in [nil, ""] -> node
+      _other -> nil
     end
   end
 

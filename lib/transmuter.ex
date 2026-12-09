@@ -86,7 +86,10 @@ defmodule Transmuter do
 
     * `:fuse` (`t:boolean/0`) - replaces normalizations and attention cores that
       the graph writes as separate operators with one operator, which runs as a
-      fused kernel on EMLX (see `Transmuter.Fusion`). The default is `true`.
+      fused kernel on EMLX, and a `GatherElements` that reads rows of a table,
+      as the rotary table of the GPT-J exports, with a `Gather` (see
+      `Transmuter.Fusion`). With `false`, such a GPT-J decoder keeps a cache of
+      exact length. The default is `true`.
 
     * `:trainable` (`t:boolean/0`) - when `true`, every float initializer is a
       param, so small weights such as a 1-element bias get gradients. The
