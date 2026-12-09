@@ -440,8 +440,10 @@ defmodule Transmuter do
       outputs of the tail, the inputs of the step and the index of the step, and
       gives the inputs of the next step, with the shapes and types of the
       inputs. The call returns the inputs in `names` after the last step. The
-      graph must have no break. The term names the loop in the key of the EXLA
-      disk cache. Generation uses it for its decode loops. The default is `nil`.
+      graph must have no break. With EMLX, the trace unrolls the loop, so MLX
+      quantized params stay params of the program. The term names the loop in
+      the key of the EXLA disk cache. Generation uses it for its decode loops.
+      The default is `nil`.
 
     * `:donate` (list of input names) - inputs whose buffers the compiled program can
       reuse for its outputs of the same shape and type (see `Nx.donatable/1`). The

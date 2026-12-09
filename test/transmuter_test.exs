@@ -439,6 +439,23 @@ defmodule TransmuterTest do
     end
   end
 
+  # With :repeat, the params are a part of the carry of the loop, as in the decode loops of
+  # generation. On the EMLX GPU, the MatMulNBits weight is an MLX quantized tensor, and the
+  # loop must give the outputs of one call for each step.
+  test "a repeated graph with a MatMulNBits weight gives the outputs of the steps" do
+    model = load_fixture("MatMulNBits_b4_bs256_packed")
+    a = Nx.iota({1, 512}, type: :f32, backend: @backend) |> Nx.divide(512)
+    next_a = &Nx.pad(Nx.tanh(&1), 0.0, [{0, 0, 0}, {0, 472, 0}])
+    next = fn %{"Y" => y}, inputs, _i -> %{inputs | "A" => next_a.(y)} end
+    opts = [tail: {:y, fn outputs, _inputs -> outputs end}, repeat: {:y, 3, next, ["A"]}]
+
+    %{"A" => repeated} = Transmuter.compile(model, %{"A" => a}, opts ++ @compiler).(%{"A" => a})
+
+    step = Transmuter.compile(model, %{"A" => a}, @compiler)
+    expected = Enum.reduce(1..3, a, fn _i, a -> next_a.(step.(%{"A" => a})["Y"]) end)
+    assert_all_close(repeated, Nx.backend_copy(expected, Nx.BinaryBackend))
+  end
+
   # A compiler with donation, such as EXLA, writes an output into a donated input, and the
   # input is gone after the call. A graph with breaks keeps its inputs, because a later
   # segment can read them again.

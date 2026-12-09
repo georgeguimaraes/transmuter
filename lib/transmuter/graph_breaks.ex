@@ -652,6 +652,12 @@ defmodule Transmuter.GraphBreaks do
   # is the arguments of the call, and the function of :repeat gives the arguments of the next
   # iteration from the outputs of the tail, the arguments and the index. The call returns the
   # arguments of :repeat returns after the last iteration. A break in the graph raises.
+  #
+  # The params are arguments too, so they are in the carry. EMLX 0.6.0 unrolls a while with a
+  # static trip count, and in the unrolled body a carried MLX quantized weight loses its
+  # quantization, so its dot runs on the packed shape and fails. With EMLX, the trace unrolls
+  # the loop, as EMLX does, so the params stay params of the program. EXLA keeps the while
+  # loop, because an unrolled loop of 8 steps compiled about 5 times slower on the EXLA CPU.
   defp repeat(plan = %{repeat: {_key, count, next, returns}}, statics, args, ref) do
     loop = fn :body, {i, carried} ->
       env = Map.merge(statics, carried)
@@ -663,8 +669,9 @@ defmodule Transmuter.GraphBreaks do
       next.(final(plan, env, :end, %{}), carried, Nx.as_type(i, :s32))
     end
 
-    carried =
-      Expr.defn_while(__ENV__.file, __ENV__.line, args, {:while, 0..(count - 1)}, loop, [])
+    range = {:while, 0..(count - 1)}
+    unroll = compiler(plan.opts) == EMLX
+    carried = Expr.defn_while(__ENV__.file, __ENV__.line, args, range, loop, unroll: unroll)
 
     outputs = Map.take(carried, returns)
     Process.put(ref, {:end, nil, Map.keys(outputs), %{}})
