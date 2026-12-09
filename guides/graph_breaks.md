@@ -62,8 +62,7 @@ Static inputs always stay static, so each new value of a static input is in the 
 When a graph break occurs, Transmuter re-raises the error if it cannot handle it:
 
 ```
-Transmuter.UnknownValueError: NonZero NonZero_0: input_ids is only known when the model runs.
-Pass the graph inputs it depends on as static_inputs, or call Transmuter.run/4 without compiling.
+** (Transmuter.UnknownValueError) NonZero NonZero_0: input_ids is only known when the model runs. Pass the graph inputs it depends on as static_inputs, or call Transmuter.run/4 without compiling
 ```
 
 The error names the operator type, the node name, and the tensor name. To fix it, either pass the tensor as a static input (see below) or use `Transmuter.run/4` without compilation.
