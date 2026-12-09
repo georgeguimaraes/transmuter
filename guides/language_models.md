@@ -89,17 +89,13 @@ The decode step uses `Nx.Defn.compile` on `Transmuter.run/4` directly. This patt
 You can also use `Transmuter.compile/3` if you do not need to separate params from inputs:
 
 ```elixir
-flag = Nx.tensor([1], type: :u8, backend: Nx.BinaryBackend)
+prefill = Transmuter.compile(model, step_inputs.(prompt_ids, 0, empty_cache), compiler: EMLX)
+decode = Transmuter.compile(model, step_inputs.([0], length(prompt_ids), empty_cache), compiler: EMLX)
 
-run = Transmuter.compile(
-  model,
-  step_inputs.(prompt_ids, 0, empty_cache),
-  static_inputs: %{"use_cache_branch" => flag},
-  compiler: EMLX
-)
+out = prefill.(step_inputs.(prompt_ids, 0, empty_cache))
 ```
 
-Set `use_cache_branch` to `[1]` for the decode path and `[0]` for the prefill path. Each value compiles a separate version, cached by the value.
+`onnx/model.onnx` has no `use_cache_branch` input. A merged decoder (`decoder_model_merged.onnx`) has it: give it as a static input, `[0]` for the prefill and `[1]` for the decode step (see [Static inputs](graph_breaks.md#static-inputs)).
 
 ## Quantized exports
 
