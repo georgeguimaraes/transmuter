@@ -659,6 +659,8 @@ defmodule Transmuter.ContinuousBatching do
             if example.features,
               do: Generation.compile_features(ctx, state.slots, example.features)
 
+            # The example is dead now, and the BEAM would free its device buffers late.
+            Generation.release([example.features | Map.values(example.inputs)], [])
             {:ok, metadata}
           end)
         end

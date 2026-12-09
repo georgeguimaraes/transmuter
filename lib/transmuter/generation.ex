@@ -2451,7 +2451,9 @@ defmodule Transmuter.Generation do
 
   # The slots of `rows` rows of `slot` rows, a write of each power of two of rows up to a slot,
   # and the merge of tokens of each of `shapes`, {rows, width}, or {1, tokens} for one sequence
-  # of a ragged step (see step/5).
+  # of a ragged step (see step/5). Each call frees what it made, as the steps do: each write
+  # gives new slots of rows * slot rows, which the BEAM frees late. Ministral 3 with 2 rows and
+  # a capacity of 4096 rows left 1.5 GB of them on the device after the start of a server.
   defp compile_slots(ctx, rows, slot, shapes, features) do
     slots = empty_slots(ctx, rows, slot, [%{features: features}])
     zero = Nx.tensor(0, type: Nx.type(features), backend: ctx.backend)
@@ -2459,15 +2461,19 @@ defmodule Transmuter.Generation do
 
     for exponent <- 0..(length(Integer.digits(slot, 2)) - 1) do
       part = Nx.broadcast(zero, {2 ** exponent, hidden})
-      ctx.write_features.(slots, part, Nx.tensor(0, backend: Nx.BinaryBackend))
+      written = ctx.write_features.(slots, part, Nx.tensor(0, backend: Nx.BinaryBackend))
+      release([written, part], [slots])
     end
 
     for {count, width} <- shapes do
       embeds = ctx.embed.(List.duplicate(List.duplicate(0, width), count))
       index = Nx.broadcast(Nx.tensor(0, type: :s32, backend: Nx.BinaryBackend), {count, width})
       mask = Nx.broadcast(Nx.tensor(0, type: :u8, backend: Nx.BinaryBackend), {count, width})
-      ctx.merge.(embeds, slots, index, mask)
+      merged = ctx.merge.(embeds, slots, index, mask)
+      release([merged, embeds], [slots])
     end
+
+    release([slots], [])
   end
 
   @doc false

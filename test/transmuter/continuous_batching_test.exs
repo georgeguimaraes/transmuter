@@ -979,6 +979,24 @@ defmodule Transmuter.ContinuousBatchingTest do
     refute_received {^id, [_ | _]}
   end
 
+  # compile_steps writes the image features of the example into the slots of each size and
+  # merges them, and each write gives new slots. The server frees them and the example, so a
+  # garbage collection after the start frees nothing more. Before, tiny Gemma 3 kept 3.9 MB of
+  # dead buffers, and Ministral 3 kept 1.5 GB, which a late compile then did not have. The
+  # test counts the buffers of EXLA on the host, which CI also has.
+  test "the start with compile_steps leaves no dead device buffers in the server" do
+    source = {:hf, "onnx-internal-testing/tiny-random-Gemma3ForConditionalGeneration"}
+    host = [backend: {EXLA.Backend, client: :host}, defn_options: [compiler: EXLA, client: :host]]
+    opts = [variant: :fp32, strategy: :greedy, max_new_tokens: 8] ++ host
+    spec = [task: Vision.ImageTextToText, source: source, slots: 2, capacity: 512]
+    server = start_supervised!({ContinuousBatching, spec ++ [compile_steps: true] ++ opts})
+    client = EXLA.Client.fetch!(:host)
+    started = EXLA.Client.get_memory_statistics(client).allocated
+    :erlang.garbage_collect(server)
+    collected = EXLA.Client.get_memory_statistics(client).allocated
+    assert started - collected < 65_536
+  end
+
   # A request of about 380 tokens joins a server whose buffers have 256 rows. Its admission
   # makes room for the tokens of its prompt, so the buffers pass two or more capacities between
   # two steps (256 to 384 rows, over 320), in :in_place with growths and in :append with a
