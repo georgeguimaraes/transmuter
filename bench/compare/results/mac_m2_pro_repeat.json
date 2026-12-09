@@ -1,0 +1,155 @@
+{
+  "benchmark": "Qwen3-0.6B, one stream, batch 1, greedy, 256 new tokens with no stop at eos, 1 warm-up and 3 measured runs",
+  "prompt": "bench/compare/prompt_rendered.txt (Qwen3 chat template, enable_thinking false)",
+  "machine": {
+    "date": "2026-12-09T22:47:31Z",
+    "chip": "Apple M2 Pro",
+    "memory_gb": "16",
+    "macos": "27.2.1 (26B131)",
+    "transmuter_commit": "fd53a68e24227fe7c32fb6c10251d93367c2a65d",
+    "elixir": "1.20.5",
+    "otp": "29",
+    "nx": "1.1.0",
+    "emlx": "0.6.0",
+    "mlx_in_cache": "libmlx-0.32.0 libmlx-0.32.4 ",
+    "candle": "0.11.0 31f35b147389700ed2a178ee66a91c3cc25cc80d",
+    "mistralrs": "mistralrs 0.9.5 465191d0b0a7e2432d327b0de06204ab3f94d3a2",
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)"
+  },
+  "results": [
+    {
+      "id": "transmuter_fp16_k1",
+      "engine": "Transmuter (EMLX GPU)",
+      "mode": "Generation API, decode_steps 1",
+      "format": "ONNX fp16 (onnx-community model_fp16.onnx), f16 compute",
+      "valid": true,
+      "problems": [],
+      "prompt_tokens": 134,
+      "new_tokens": [
+        256
+      ],
+      "measured_runs": 3,
+      "ttft_ms": {
+        "median": 81.7,
+        "min": 80.5,
+        "max": 84.5,
+        "values": [
+          84.5,
+          81.7,
+          80.5
+        ]
+      },
+      "decode_tok_s": {
+        "median": 75.1,
+        "min": 74.9,
+        "max": 75.7,
+        "values": [
+          75.7,
+          74.9,
+          75.1
+        ]
+      },
+      "total_ms": {
+        "median": 3474.8,
+        "min": 3453.6,
+        "max": 3484.6,
+        "values": [
+          3453.6,
+          3484.6,
+          3474.8
+        ]
+      },
+      "warmup": {
+        "prompt_tokens": 134.0,
+        "new_tokens": 256.0,
+        "ttft_ms": 158.0,
+        "decode_tok_s": 73.2,
+        "total_ms": 3642.4
+      },
+      "load": "LOAD 1018.5 ms, COMPILE call 43.0 ms, variant fp16, prompt 134 tokens, decode_steps 1, mode in_place",
+      "FIRST20_IDS": [
+        14374,
+        576,
+        50769,
+        8445,
+        323,
+        279,
+        53652,
+        315,
+        4505,
+        27133,
+        220,
+        16,
+        19,
+        20,
+        15,
+        323,
+        220,
+        16,
+        21,
+        20
+      ],
+      "FIRST20_TEXT": "\"### The Printing Press and the Transformation of Europe Between 1450 and 165\"",
+      "nocallback_total_ms": [
+        3463.3,
+        3499.7,
+        3581.6
+      ],
+      "uptime_before": "19:47  up 2 days, 10:50, 3 users, load averages: 2.71 3.14 3.32"
+    },
+    {
+      "id": "mistralrs_f16",
+      "engine": "mistral.rs (Metal)",
+      "mode": "HTTP server, streaming, paged attention (default)",
+      "format": "safetensors Qwen/Qwen3-0.6B (stored bf16), loaded as f16",
+      "valid": true,
+      "problems": [],
+      "prompt_tokens": 134,
+      "new_tokens": [
+        256
+      ],
+      "measured_runs": 3,
+      "ttft_ms": {
+        "median": 62.7,
+        "min": 60.4,
+        "max": 63.3,
+        "values": [
+          62.7,
+          63.3,
+          60.4
+        ]
+      },
+      "decode_tok_s": {
+        "median": 96.9,
+        "min": 95.9,
+        "max": 100.6,
+        "values": [
+          96.9,
+          95.9,
+          100.6
+        ]
+      },
+      "total_ms": {
+        "median": 2693.0,
+        "min": 2594.9,
+        "max": 2723.5,
+        "values": [
+          2693.0,
+          2723.5,
+          2594.9
+        ]
+      },
+      "warmup": {
+        "prompt_tokens": 134.0,
+        "new_tokens": 256.0,
+        "chunks": 256.0,
+        "ttft_ms": 63.2,
+        "decode_tok_s": 95.6,
+        "total_ms": 2729.5
+      },
+      "load": "SERVER_READY after 4.9 s (load, not in the runs)",
+      "FIRST20_TEXT": "'### The Printing Press and the Transformation of Europe Between 1450 and 165'",
+      "uptime_before": "19:47  up 2 days, 10:51, 3 users, load averages: 2.29 3.00 3.26"
+    }
+  ]
+}

@@ -1,0 +1,192 @@
+diff --git a/candle-examples/examples/quantized-qwen3/main.rs b/candle-examples/examples/quantized-qwen3/main.rs
+index 420d812..3a0d002 100644
+--- a/candle-examples/examples/quantized-qwen3/main.rs
++++ b/candle-examples/examples/quantized-qwen3/main.rs
+@@ -95,6 +95,18 @@ struct Args {
+     /// The model size to use.
+     #[arg(long, default_value = "0.6b")]
+     which: Which,
++
++    /// Use the prompt as it is, with no chat template.
++    #[arg(long)]
++    no_chat_template: bool,
++
++    /// Runs of the same prompt in this process, each with an empty KV cache.
++    #[arg(long, default_value_t = 1)]
++    runs: usize,
++
++    /// Do not stop at <|im_end|>.
++    #[arg(long)]
++    ignore_eos: bool,
+ }
+ 
+ impl Args {
+@@ -214,7 +226,11 @@ fn main() -> anyhow::Result<()> {
+         .clone()
+         .unwrap_or_else(|| DEFAULT_PROMPT.to_string());
+ 
+-    let prompt_str = format!("<|im_start|>user\n{prompt_str}<|im_end|>\n<|im_start|>assistant\n");
++    let prompt_str = if args.no_chat_template {
++        prompt_str
++    } else {
++        format!("<|im_start|>user\n{prompt_str}<|im_end|>\n<|im_start|>assistant\n")
++    };
+     print!("formatted prompt: {}", &prompt_str);
+ 
+     let tokens = tos
+@@ -226,6 +242,10 @@ fn main() -> anyhow::Result<()> {
+ 
+     let to_sample = args.sample_len.saturating_sub(1);
+ 
++    for run in 0..args.runs {
++    model.clear_kv_cache();
++    tos.clear();
++
+     let mut all_tokens = vec![];
+ 
+     let mut logits_processor = {
+@@ -297,7 +317,7 @@ fn main() -> anyhow::Result<()> {
+                 std::io::stdout().flush()?;
+             }
+             sampled += 1;
+-            if next_token == eos_token {
++            if !args.ignore_eos && next_token == eos_token {
+                 break;
+             };
+         }
+@@ -319,5 +339,17 @@ fn main() -> anyhow::Result<()> {
+         "{sampled:4} tokens generated: {:.2} token/s",
+         sampled as f64 / dt.as_secs_f64(),
+     );
++    let first = prompt_dt.as_secs_f64();
++    println!("FIRST20_IDS: {:?}", &all_tokens[..all_tokens.len().min(20)]);
++    println!(
++        "RUN {run}: prompt_tokens={} new_tokens={} ttft_ms={:.1} prefill_tok_s={:.1} decode_tok_s={:.1} total_ms={:.1}",
++        tokens.len(),
++        sampled + 1,
++        first * 1000.0,
++        tokens.len() as f64 / first,
++        sampled as f64 / dt.as_secs_f64(),
++        (first + dt.as_secs_f64()) * 1000.0,
++    );
++    }
+     Ok(())
+ }
+diff --git a/candle-examples/examples/qwen/main.rs b/candle-examples/examples/qwen/main.rs
+index 340a7bd..8740ef8 100644
+--- a/candle-examples/examples/qwen/main.rs
++++ b/candle-examples/examples/qwen/main.rs
+@@ -35,6 +35,13 @@ impl Model {
+             Self::Moe3(ref mut m) => m.forward(xs, s),
+         }
+     }
++
++    fn clear_kv_cache(&mut self) {
++        match self {
++            Self::Base3(ref mut m) => m.clear_kv_cache(),
++            _ => panic!("clear_kv_cache: only Qwen3 dense in this benchmark"),
++        }
++    }
+ }
+ 
+ struct TextGeneration {
+@@ -69,8 +76,9 @@ impl TextGeneration {
+         }
+     }
+ 
+-    fn run(&mut self, prompt: &str, sample_len: usize) -> Result<()> {
++    fn run(&mut self, prompt: &str, sample_len: usize, ignore_eos: bool, run: usize) -> Result<()> {
+         use std::io::Write;
++        self.model.clear_kv_cache();
+         self.tokenizer.clear();
+         let mut tokens = self
+             .tokenizer
+@@ -95,6 +103,8 @@ impl TextGeneration {
+             Some(token) => token,
+             None => anyhow::bail!("cannot find the <|im_end|> token"),
+         };
++        let prompt_len = tokens.len();
++        let mut first_at = None;
+         let start_gen = std::time::Instant::now();
+         for index in 0..sample_len {
+             let context_size = if index > 0 { 1 } else { tokens.len() };
+@@ -115,9 +125,12 @@ impl TextGeneration {
+             };
+ 
+             let next_token = self.logits_processor.sample(&logits)?;
++            if first_at.is_none() {
++                first_at = Some(start_gen.elapsed());
++            }
+             tokens.push(next_token);
+             generated_tokens += 1;
+-            if next_token == eos_token || next_token == eos_token2 {
++            if !ignore_eos && (next_token == eos_token || next_token == eos_token2) {
+                 break;
+             }
+             if let Some(t) = self.tokenizer.next_token(next_token)? {
+@@ -134,6 +147,16 @@ impl TextGeneration {
+             "\n{generated_tokens} tokens generated ({:.2} token/s)",
+             generated_tokens as f64 / dt.as_secs_f64(),
+         );
++        let first = first_at.unwrap().as_secs_f64();
++        let n20 = generated_tokens.min(20);
++        println!("FIRST20_IDS: {:?}", &tokens[prompt_len..prompt_len + n20]);
++        println!(
++            "RUN {run}: prompt_tokens={prompt_len} new_tokens={generated_tokens} ttft_ms={:.1} prefill_tok_s={:.1} decode_tok_s={:.1} total_ms={:.1}",
++            first * 1000.0,
++            prompt_len as f64 / first,
++            (generated_tokens - 1) as f64 / (dt.as_secs_f64() - first),
++            dt.as_secs_f64() * 1000.0,
++        );
+         Ok(())
+     }
+ }
+@@ -234,6 +257,18 @@ struct Args {
+     /// Enable thinking/reasoning mode (allows model to show its reasoning process)
+     #[arg(long)]
+     thinking: bool,
++
++    /// f16, bf16 or f32. Default: bf16 on a GPU, f32 on the CPU.
++    #[arg(long)]
++    dtype: Option<String>,
++
++    /// Runs of the same prompt in this process, each with an empty KV cache.
++    #[arg(long, default_value_t = 1)]
++    runs: usize,
++
++    /// Do not stop at <|endoftext|> or <|im_end|>.
++    #[arg(long)]
++    ignore_eos: bool,
+ }
+ 
+ impl Args {
+@@ -367,11 +402,15 @@ fn main() -> Result<()> {
+ 
+     let start = std::time::Instant::now();
+     let device = candle_examples::device(args.cpu)?;
+-    let dtype = if device.is_cuda() || device.is_metal() {
+-        DType::BF16
+-    } else {
+-        DType::F32
++    let dtype = match args.dtype.as_deref() {
++        Some("f16") => DType::F16,
++        Some("bf16") => DType::BF16,
++        Some("f32") => DType::F32,
++        Some(other) => anyhow::bail!("unknown dtype {other}"),
++        None if device.is_cuda() || device.is_metal() => DType::BF16,
++        None => DType::F32,
+     };
++    println!("dtype: {dtype:?}");
+     let vb = unsafe { VarBuilder::from_mmaped_safetensors(&filenames, dtype, &device)? };
+     let model = match args.model {
+         WhichModel::MoeA27b => {
+@@ -405,6 +444,8 @@ fn main() -> Result<()> {
+         &device,
+     );
+     let prompt = format_prompt(&args.prompt, use_chat_template, thinking);
+-    pipeline.run(&prompt, args.sample_len)?;
++    for run in 0..args.runs {
++        pipeline.run(&prompt, args.sample_len, args.ignore_eos, run)?;
++    }
+     Ok(())
+ }

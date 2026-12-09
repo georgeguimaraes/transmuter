@@ -1,0 +1,51 @@
+avx: false, neon: true, simd128: false, f16c: false
+temp: 0.00 repeat-penalty: 1.00 repeat-last-n: 64
+loaded 310 tensors (633.50MB) in 0.41s
+model built
+formatted prompt: <|im_start|>user
+You are writing a chapter for a textbook on the history of science and technology. Explain in detail how the printing press changed Europe between 1450 and 1650. Describe the technical parts of the press itself, the economics of early print shops, the spread of literacy, the effect on the Reformation, the growth of scientific journals, and the reaction of governments and the church. Give concrete examples of cities, printers, and famous books. Write at least two thousand words, use clear headings for each part, and end with a short summary that compares the printing press with the internet.<|im_end|>
+<|im_start|>assistant
+<think>
+
+</think>
+
+### The Printing Press and the Transformation of Europe Between 1450 and 1650
+
+The invention of the printing press by Johannes Gutenberg in the 14th century marked a revolutionary shift in the dissemination of knowledge across Europe. This invention not only revolutionized the production of books but also fundamentally altered the course of history. By enabling the mass production of texts, the printing press democratized access to information, fostering a culture of literacy and intellectual exchange that would shape the course of European history for centuries to come. This technological breakthrough laid the foundation for the scientific revolution, the Reformation, and the rise of modern science and technology.
+
+The printing press itself was a complex and multifaceted invention that involved several key technical components. At its core, the press was a movable type printing press, which utilized movable type to produce text. The press was designed to be operated by a person or a group of people, who would press the metal type onto a wooden block and then press it onto a sheet of paper. This process was significantly faster and more efficient than the traditional printing methods used in the past. The press also had a mechanism for printing multiple copies of the same text, which allowed for the rapid distribution of books and pamphlets. These features made the
+
+ 134 prompt tokens processed: 1566.75 token/s
+ 255 tokens generated: 124.72 token/s
+FIRST20_IDS: [14374, 576, 50769, 8445, 323, 279, 53652, 315, 4505, 27133, 220, 16, 19, 20, 15, 323, 220, 16, 21, 20]
+RUN 0: prompt_tokens=134 new_tokens=256 ttft_ms=85.5 prefill_tok_s=1566.7 decode_tok_s=124.7 total_ms=2130.2
+### The Printing Press and the Transformation of Europe Between 1450 and 1650
+
+The invention of the printing press by Johannes Gutenberg in the 14th century marked a revolutionary shift in the dissemination of knowledge across Europe. This invention not only revolutionized the production of books but also fundamentally altered the course of history. By enabling the mass production of texts, the printing press democratized access to information, fostering a culture of literacy and intellectual exchange that would shape the course of European history for centuries to come. This technological breakthrough laid the foundation for the scientific revolution, the Reformation, and the rise of modern science and technology.
+
+The printing press itself was a complex and multifaceted invention that involved several key technical components. At its core, the press was a movable type printing press, which utilized movable type to produce text. The press was designed to be operated by a person or a group of people, who would press the metal type onto a wooden block and then press it onto a sheet of paper. This process was significantly faster and more efficient than the traditional printing methods used in the past. The press also had a mechanism for printing multiple copies of the same text, which allowed for the rapid distribution of books and pamphlets. These features made the
+
+ 134 prompt tokens processed: 1992.18 token/s
+ 255 tokens generated: 124.14 token/s
+FIRST20_IDS: [14374, 576, 50769, 8445, 323, 279, 53652, 315, 4505, 27133, 220, 16, 19, 20, 15, 323, 220, 16, 21, 20]
+RUN 1: prompt_tokens=134 new_tokens=256 ttft_ms=67.3 prefill_tok_s=1992.2 decode_tok_s=124.1 total_ms=2121.3
+### The Printing Press and the Transformation of Europe Between 1450 and 1650
+
+The invention of the printing press by Johannes Gutenberg in the 14th century marked a revolutionary shift in the dissemination of knowledge across Europe. This invention not only revolutionized the production of books but also fundamentally altered the course of history. By enabling the mass production of texts, the printing press democratized access to information, fostering a culture of literacy and intellectual exchange that would shape the course of European history for centuries to come. This technological breakthrough laid the foundation for the scientific revolution, the Reformation, and the rise of modern science and technology.
+
+The printing press itself was a complex and multifaceted invention that involved several key technical components. At its core, the press was a movable type printing press, which utilized movable type to produce text. The press was designed to be operated by a person or a group of people, who would press the metal type onto a wooden block and then press it onto a sheet of paper. This process was significantly faster and more efficient than the traditional printing methods used in the past. The press also had a mechanism for printing multiple copies of the same text, which allowed for the rapid distribution of books and pamphlets. These features made the
+
+ 134 prompt tokens processed: 2012.59 token/s
+ 255 tokens generated: 124.08 token/s
+FIRST20_IDS: [14374, 576, 50769, 8445, 323, 279, 53652, 315, 4505, 27133, 220, 16, 19, 20, 15, 323, 220, 16, 21, 20]
+RUN 2: prompt_tokens=134 new_tokens=256 ttft_ms=66.6 prefill_tok_s=2012.6 decode_tok_s=124.1 total_ms=2121.7
+### The Printing Press and the Transformation of Europe Between 1450 and 1650
+
+The invention of the printing press by Johannes Gutenberg in the 14th century marked a revolutionary shift in the dissemination of knowledge across Europe. This invention not only revolutionized the production of books but also fundamentally altered the course of history. By enabling the mass production of texts, the printing press democratized access to information, fostering a culture of literacy and intellectual exchange that would shape the course of European history for centuries to come. This technological breakthrough laid the foundation for the scientific revolution, the Reformation, and the rise of modern science and technology.
+
+The printing press itself was a complex and multifaceted invention that involved several key technical components. At its core, the press was a movable type printing press, which utilized movable type to produce text. The press was designed to be operated by a person or a group of people, who would press the metal type onto a wooden block and then press it onto a sheet of paper. This process was significantly faster and more efficient than the traditional printing methods used in the past. The press also had a mechanism for printing multiple copies of the same text, which allowed for the rapid distribution of books and pamphlets. These features made the
+
+ 134 prompt tokens processed: 1993.60 token/s
+ 255 tokens generated: 124.16 token/s
+FIRST20_IDS: [14374, 576, 50769, 8445, 323, 279, 53652, 315, 4505, 27133, 220, 16, 19, 20, 15, 323, 220, 16, 21, 20]
+RUN 3: prompt_tokens=134 new_tokens=256 ttft_ms=67.2 prefill_tok_s=1993.6 decode_tok_s=124.2 total_ms=2121.0

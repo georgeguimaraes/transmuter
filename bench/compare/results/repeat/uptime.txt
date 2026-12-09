@@ -1,0 +1,2 @@
+transmuter_fp16_k1 19:47  up 2 days, 10:50, 3 users, load averages: 2.71 3.14 3.32
+mistralrs_f16 19:47  up 2 days, 10:51, 3 users, load averages: 2.29 3.00 3.26

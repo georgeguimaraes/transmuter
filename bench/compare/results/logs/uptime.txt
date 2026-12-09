@@ -1,0 +1,13 @@
+transmuter_fp16_k1 19:41  up 2 days, 10:45, 3 users, load averages: 3.09 3.21 3.41
+transmuter_fp16_k8 19:42  up 2 days, 10:45, 3 users, load averages: 3.08 3.19 3.40
+transmuter_q4f16_k1 19:42  up 2 days, 10:46, 3 users, load averages: 2.90 3.13 3.37
+transmuter_q4f16_k8 19:43  up 2 days, 10:46, 3 users, load averages: 3.10 3.15 3.37
+transmuter_q4_k1 19:43  up 2 days, 10:46, 3 users, load averages: 3.09 3.15 3.37
+transmuter_q4_k8 19:43  up 2 days, 10:46, 3 users, load averages: 3.00 3.12 3.35
+candle_f16 19:43  up 2 days, 10:46, 3 users, load averages: 3.00 3.12 3.35
+candle_gguf_Q4_K_M 19:43  up 2 days, 10:46, 3 users, load averages: 2.92 3.10 3.35
+candle_gguf_Q8_0 19:43  up 2 days, 10:47, 3 users, load averages: 3.01 3.12 3.35
+mistralrs_f16 19:43  up 2 days, 10:47, 3 users, load averages: 3.07 3.13 3.35
+mistralrs_gguf_Q4_K_M 19:44  up 2 days, 10:47, 3 users, load averages: 2.68 3.04 3.31
+mistralrs_gguf_Q8_0 19:44  up 2 days, 10:47, 3 users, load averages: 2.64 3.02 3.30
+candle_f16 19:47  up 2 days, 10:50, 3 users, load averages: 2.97 3.22 3.35
