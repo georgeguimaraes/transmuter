@@ -142,6 +142,10 @@ defmodule Transmuter.Generation do
   @chunk_widths [16, 64, 256]
   # The attention mask in the layout of ONNX in :in_place, see token_mask/2.
   @token_mask "transmuter.token_mask"
+  # The block table of the paged cache and the rows of a block, see paged/3.
+  @block_table "transmuter.block_table"
+  @block_size 16
+  @default_paged_capacity 4096
   # The static inputs of a step, see step_inputs/5.
   @static_inputs ["use_cache_branch", "num_logits_to_keep"]
   # The most tokens of a prompt in a step where other rows take a new token, see plan/1.
@@ -270,6 +274,7 @@ defmodule Transmuter.Generation do
     }
     |> Map.merge(beam_search(gen, opts, sampling?))
     |> ragged(Keyword.get(opts, :ragged_prompts, true))
+    |> paged(Keyword.get(opts, :kv_cache, :contiguous))
     |> then(&put_in(&1.widths.with_cache, join_widths(&1, &1.widths.with_cache)))
     |> one_token_steps!()
   end
@@ -1214,7 +1219,10 @@ defmodule Transmuter.Generation do
     # with the batch size for the batch and 1 for other symbolic ones. Other shapes compile on
     # their first step and stay cached, and one request of :grow has a shape for each new
     # token and each prompt chunk.
-    state = initial_state(ctx, batch_size, capacity(ctx, 1))
+    # The compiled functions take any shape, so a small pool gives the templates of a paged
+    # cache. Each pool size compiles on its first step.
+    capacity = capacity(ctx, 1)
+    state = initial_state(ctx, batch_size, capacity, div(batch_size * capacity, @block_size) + 1)
     tail = tail(ctx)
     # In :in_place and :append, the present of each buffer has the shape of its past, so the
     # step writes it into the buffer of the past.
@@ -1399,7 +1407,7 @@ defmodule Transmuter.Generation do
   # does not move.
   defp loop_next(ctx) do
     eos = ctx.eos
-    {mode, carried} = {ctx.mode, ctx.buffers ++ ctx.states}
+    {mode, buffers, carried} = {ctx.mode, ctx.buffers, ctx.buffers ++ ctx.states}
 
     fn outputs, c, i ->
       selected = outputs[@selected]
@@ -1413,6 +1421,7 @@ defmodule Transmuter.Generation do
       active = Nx.logical_and(emitted, Nx.greater(remaining, 0))
       new_token = Nx.select(emitted, token, 0)
       {rows, capacity} = Nx.shape(c[@history])
+      past = Nx.axis_size(outputs[present(hd(buffers))], 2)
       mask = next_mask(mode, c, lengths, running)
       positions = Nx.add(lengths, c[@delta])
 
@@ -1426,7 +1435,7 @@ defmodule Transmuter.Generation do
           ),
         @key_mask => mask,
         "position_ids" => positions,
-        @position_offset => Nx.new_axis(Nx.subtract(lengths, capacity), 1),
+        @position_offset => Nx.new_axis(Nx.subtract(lengths, past), 1),
         @tokens => Nx.select(emitted, token, -1),
         @seen => outputs[@next_seen],
         @history => outputs[@next_history],
@@ -1978,6 +1987,105 @@ defmodule Transmuter.Generation do
 
   defp ragged(ctx, false), do: ctx
 
+  # With `kv_cache: :paged`, a decoder in :in_place keeps its cache in a pool of blocks of
+  # @block_size rows for all rows of a group, {blocks, heads, @block_size, head_dim} for each
+  # buffer, and each row has a table of its blocks in order. Block 0 is a scratch block: the
+  # padding of a step writes there, and a row reads it past its own blocks, where the lengths
+  # hide it. A row gets blocks as its rows grow (see allocate_blocks/3) and gives them back when
+  # it ends. Each GroupQueryAttention takes the table as one more input (see
+  # Transmuter.Ops.Transformer), which gathers the blocks of each row for its attention.
+  defp paged(ctx, :contiguous), do: Map.merge(ctx, %{kv_cache: :contiguous, pool_blocks: nil})
+
+  defp paged(ctx, :paged) do
+    unless ctx.mode == :in_place and joins?(ctx) and not rows_keep_inputs?(ctx) do
+      raise ArgumentError,
+            "kv_cache: :paged needs a decoder whose rows join in :in_place, got #{inspect(ctx.mode)}"
+    end
+
+    nodes =
+      Enum.map(ctx.model.nodes, fn
+        node = %{op_type: "GroupQueryAttention"} ->
+          inputs = node.input ++ List.duplicate("", 12 - length(node.input))
+
+          %{node | domain: "transmuter", input: inputs ++ [@block_table]}
+
+        node ->
+          node
+      end)
+
+    model = %{
+      ctx.model
+      | nodes: nodes,
+        inputs: ctx.model.inputs ++ [@block_table],
+        input_types:
+          Map.put(ctx.model.input_types, @block_table, {:s32, ["batch_size", "blocks"]})
+    }
+
+    Map.merge(ctx, %{model: model, kv_cache: :paged, pool_blocks: nil})
+  end
+
+  defp paged?(ctx), do: Map.get(ctx, :kv_cache) == :paged
+
+  # The blocks of the pool of a group of `rows` rows: ctx.pool_blocks, which a server takes from
+  # its device memory, else the blocks of each row at the largest capacity and the scratch block.
+  defp pool_blocks(ctx, rows) do
+    ctx.pool_blocks ||
+      rows * blocks_for(ctx.max_capacity || @default_paged_capacity) + 1
+  end
+
+  # The rows of cache that the graph sees on axis 2 of its past: the capacity of the buffers, or
+  # the rows of a block of the pool. The positions of a decoder with the position offset of
+  # MergedDecoder count from them (see position_offset/2).
+  defp past_rows(ctx, state), do: Nx.axis_size(state.cache[hd(ctx.buffers)], 2)
+
+  # The blocks that hold `rows` rows of the paged cache.
+  defp blocks_for(rows), do: div(rows + @block_size - 1, @block_size)
+
+  # Gives each row the blocks that hold its rows up to `ends` from the free blocks of the pool.
+  # The rows that a server admits reserve their blocks (see blocks_needed/3), so the pool holds
+  # them.
+  defp allocate_blocks(ctx, state, ends) do
+    if paged?(ctx) do
+      {blocks, free} =
+        Enum.map_reduce(Enum.zip(state.blocks, ends), state.free, fn {blocks, rows}, free ->
+          missing = blocks_for(rows) - length(blocks)
+
+          if missing > length(free) do
+            raise ArgumentError,
+                  "the paged cache has #{length(free)} free blocks, and a row needs #{missing} more"
+          end
+
+          {taken, free} = Enum.split(free, max(missing, 0))
+          {blocks ++ taken, free}
+        end)
+
+      %{state | blocks: blocks, free: free}
+    else
+      state
+    end
+  end
+
+  # The rows of `rows` give their blocks back to the pool.
+  defp free_blocks(state, rows) do
+    rows = MapSet.new(rows)
+
+    {blocks, freed} =
+      state.blocks
+      |> Enum.with_index()
+      |> Enum.map_reduce([], fn {blocks, row}, freed ->
+        if row in rows, do: {[], blocks ++ freed}, else: {blocks, freed}
+      end)
+
+    %{state | blocks: blocks, free: freed ++ state.free}
+  end
+
+  # The block table of a step, {rows, capacity / @block_size}: the blocks of each row, then the
+  # scratch block.
+  defp block_table(state) do
+    width = div(state.capacity, @block_size)
+    for blocks <- state.blocks, do: blocks ++ List.duplicate(0, width - length(blocks))
+  end
+
   @doc false
   # Runs the step of the new token of each row that has not ended, and reads its next token.
   #
@@ -2024,6 +2132,7 @@ defmodule Transmuter.Generation do
     state = group.state
     {parts, _left, 1} = next_parts(ctx, group)
     counts = Enum.map(parts, &length/1)
+    state = allocate_blocks(ctx, state, Enum.zip_with(state.lengths, counts, &(&1 + k * &2)))
     tokens = Enum.map(parts, &(&1 ++ List.duplicate(0, 1 - length(&1))))
     {inputs, static} = step_inputs(%{ctx | model: ctx.loop_model}, state, tokens, counts)
 
@@ -2093,6 +2202,9 @@ defmodule Transmuter.Generation do
     cond do
       reason = cannot_join(ctx) ->
         reason
+
+      paged?(ctx) ->
+        "kv_cache: :paged keeps no store of prefixes yet"
 
       merged?(ctx) ->
         "a merged decoder runs the first part of a prompt on its branch without cache"
@@ -2554,7 +2666,11 @@ defmodule Transmuter.Generation do
       remaining: List.duplicate(budget, count)
     }
 
-    rows_written(ctx, rows) <= ctx.max_capacity
+    blocks =
+      for prompt <- prompts, do: blocks_for(length(prompt) + budget)
+
+    rows_written(ctx, rows) <= ctx.max_capacity and
+      (not paged?(ctx) or Enum.sum(blocks) < pool_blocks(ctx, count))
   end
 
   @doc false
@@ -2705,6 +2821,8 @@ defmodule Transmuter.Generation do
   # The rows of `requests` start again: their prompt, budget and positions, no tokens, and no
   # rows of cache.
   defp reset_rows(group, requests) do
+    group = %{group | state: free_blocks(group.state, Enum.map(requests, & &1.row))}
+
     Enum.reduce(requests, group, fn request, group ->
       %{
         group
@@ -2752,6 +2870,10 @@ defmodule Transmuter.Generation do
   # group, which then moves after them, as after a prompt part. The buffers first make room for
   # them (see fit/3), so a growth or a compaction does not move rows that hold no values yet.
   defp copy_prefixes(group, ctx, requests) do
+    if paged?(ctx) and Enum.any?(requests, &Map.has_key?(&1, :prefix)) do
+      raise ArgumentError, "stored prefixes do not run with kv_cache: :paged yet"
+    end
+
     for request = %{prefix: %{store: store, slot: slot, size: size}} <- requests,
         reduce: group do
       group ->
@@ -3550,7 +3672,9 @@ defmodule Transmuter.Generation do
   defp drop_ended(group = %{state: state}) do
     lengths = Enum.zip_with(state.lengths, group.done, &if(&2, do: 0, else: &1))
     valid = Enum.zip_with(state.valid, group.done, &if(&2, do: [], else: &1))
-    %{group | state: %{state | lengths: lengths, valid: valid}}
+    ended = for {true, row} <- Enum.with_index(group.done), do: row
+    state = free_blocks(%{state | lengths: lengths, valid: valid}, ended)
+    %{group | state: state}
   end
 
   # The width of a step: the smallest width of `widths` (see context/4) that holds its longest
@@ -3614,16 +3738,25 @@ defmodule Transmuter.Generation do
     min(capacity, ctx.max_capacity || capacity)
   end
 
-  defp initial_state(ctx, batch_size, capacity) do
+  defp initial_state(ctx, batch_size, capacity, blocks \\ nil) do
     # A cache of exact length starts with a placeholder row that the branch without cache does
     # not read. The zeros are made on the backend of the compiler, so they do not cross from
-    # the host.
+    # the host. The paged cache is a pool of `blocks` blocks (see paged/3).
+    paged? = paged?(ctx)
+    blocks = blocks || pool_blocks(ctx, batch_size)
+
     cache =
       Map.new(ctx.cache, fn name ->
         {type, [_batch, heads, _length, head_dim]} = ctx.model.input_types[name]
         rows = if ctx.mode != :grow and name in ctx.buffers, do: capacity, else: 1
         zero = Nx.tensor(0, type: type, backend: ctx.backend)
-        {name, Nx.broadcast(zero, {batch_size, heads, rows, head_dim})}
+
+        shape =
+          if paged?,
+            do: {blocks, heads, @block_size, head_dim},
+            else: {batch_size, heads, rows, head_dim}
+
+        {name, Nx.broadcast(zero, shape)}
       end)
 
     # Each row starts with a zero state (see "Recurrent state").
@@ -3646,6 +3779,8 @@ defmodule Transmuter.Generation do
       valid: List.duplicate([], batch_size),
       capacity: capacity,
       encoder_capacity: 0,
+      blocks: List.duplicate([], batch_size),
+      free: if(paged?, do: Enum.to_list(1..(blocks - 1)//1), else: []),
       selected: nil,
       seen: nil,
       history: nil,
@@ -3664,6 +3799,7 @@ defmodule Transmuter.Generation do
   # row with padding tokens up to `width` (see chunk_steps/1).
   defp step(ctx, state, parts, selection, shape \\ 1) do
     counts = Enum.map(parts, &length/1)
+    state = allocate_blocks(ctx, state, Enum.zip_with(state.lengths, counts, &+/2))
     {tokens, segments, n} = step_tokens(parts, counts, shape)
     {inputs, static} = step_inputs(ctx, state, tokens, counts, shape)
     {inputs, state} = embed(ctx, state, inputs, tokens, segments)
@@ -4016,7 +4152,11 @@ defmodule Transmuter.Generation do
 
   # The buffers of the cache of a group and its tokens, which a growth or a compaction moves.
   defp buffer_tensors(ctx, group) do
-    buffers = if ctx.mode == :grow, do: %{}, else: Map.take(group.state.cache, ctx.buffers)
+    buffers =
+      if ctx.mode == :grow or paged?(ctx),
+        do: %{},
+        else: Map.take(group.state.cache, ctx.buffers)
+
     Map.put(buffers, @history, group.state.history)
   end
 
@@ -4074,7 +4214,7 @@ defmodule Transmuter.Generation do
   # of :device_memory ran out of memory on one new buffer of 128 MiB in a growth from 3584 to
   # 4096 rows, while the live buffers held 8.5 GB and the device was full.
   defp peak(ctx, rows, live, capacity) do
-    {position, cache_heads} = position_sizes(ctx)
+    {position, _cache_heads, _largest} = position_sizes(ctx)
 
     # The temporaries of the widest step, from the buffers that XLA gives it, which it reuses
     # for each layer: two outputs of the widest matmul for each token, such as the merged gate
@@ -4089,15 +4229,76 @@ defmodule Transmuter.Generation do
     # of query heads in the graph or the config, it takes 8 query heads for each head of the
     # cache, as in Llama 3 70B. That is not a bound for multi-query attention, which has one
     # cache head.
+    temporary = step_temporary(ctx, rows, capacity)
+    before = capacities(ctx, capacity - 1) |> List.last(0)
+    buffers = &(rows * position * &1)
+    live + max(buffers.(capacity) + temporary, buffers.(before) + buffers.(capacity))
+  end
+
+  # The temporary buffers of the widest step of `rows` rows at `capacity` (see peak/4).
+  defp step_temporary(ctx, rows, capacity) do
+    {position, cache_heads, _largest} = position_sizes(ctx)
     width = Enum.max(ctx.widths.with_cache ++ ctx.widths.without_cache)
     heads = ctx.query_heads || 8 * cache_heads
     chunk = min(rows * heads * width * capacity * 4, Transformer.scores_budget())
     scores = div(3 * chunk, 2)
     widened = if bf16_cache?(ctx), do: rows * capacity * 2 * (position - 4), else: 0
-    temporary = 2 * rows * width * ctx.matmul_bytes + scores + widened
-    before = capacities(ctx, capacity - 1) |> List.last(0)
-    buffers = &(rows * position * &1)
-    live + max(buffers.(capacity) + temporary, buffers.(before) + buffers.(capacity))
+    2 * rows * width * ctx.matmul_bytes + scores + widened
+  end
+
+  @doc false
+  # The blocks of the pool of a paged cache (see paged/3) for `rows` rows of at most
+  # ctx.max_capacity rows each, with `live` bytes in use and a limit of `limit` bytes. The pool
+  # takes the device memory that is left at 95% of the limit after the tokens of the rows at the
+  # largest capacity and the larger of the temporary buffers of the widest step and the dense
+  # copy of the keys and values of one layer that the gather of the blocks makes. The pool has
+  # at most the blocks of each row at the largest capacity and the scratch block, which is also
+  # the pool without a limit: the rows cannot use more blocks.
+  def pool_blocks(ctx, rows, _live, nil), do: pool_blocks(ctx, rows)
+
+  def pool_blocks(ctx, rows, live, limit) do
+    {position, _cache_heads, _largest} = position_sizes(ctx)
+    capacity = ctx.max_capacity
+    left = 0.95 * limit - pool_peak(ctx, rows, live, 0)
+    blocks = min(trunc(left / (@block_size * (position - 4))), pool_blocks(ctx, rows))
+    needed = blocks_for(capacity) + 1
+
+    if blocks < needed do
+      raise ArgumentError,
+            "the paged cache has room for #{max(blocks, 0)} blocks of #{@block_size} rows in the " <>
+              "device memory, and one row of #{capacity} rows needs #{needed}. Give a smaller " <>
+              ":capacity, fewer :slots or a :device_memory that the device has"
+    end
+
+    blocks
+  end
+
+  # The peak of device memory of a paged group of `rows` rows with a pool of `blocks` blocks
+  # and `live` bytes in use (see pool_blocks/4).
+  defp pool_peak(ctx, rows, live, blocks) do
+    {position, _cache_heads, largest} = position_sizes(ctx)
+    capacity = ctx.max_capacity
+    copy = 2 * rows * capacity * largest
+    temporary = max(step_temporary(ctx, rows, capacity), copy)
+    live + blocks * @block_size * (position - 4) + rows * capacity * 4 + temporary
+  end
+
+  @doc false
+  # The blocks of the paged cache that the rows of `group` reserve with `requests` admitted:
+  # the blocks of the rows that each row can write until it ends, its rows, the tokens of its
+  # prompt that are left and the new tokens of its budget (see paged/3).
+  def blocks_needed(ctx, group, requests) do
+    group = reset_rows(group, requests)
+    left = Enum.reduce(requests, group.left, &List.replace_at(&2, &1.row, &1.prompt))
+
+    [group.state.lengths, left, group.done, group.budgets, group.ids]
+    |> Enum.zip_with(fn [rows, left, done?, budget, ids] ->
+      if done?,
+        do: 0,
+        else: blocks_for(rows + length(left) + budget - length(ids))
+    end)
+    |> Enum.sum()
+    |> then(&if(paged?(ctx), do: &1, else: 0))
   end
 
   @doc false
@@ -4105,7 +4306,8 @@ defmodule Transmuter.Generation do
   # history.
   def position_bytes(ctx), do: elem(position_sizes(ctx), 0)
 
-  # The bytes of one row and position of the buffers, and the most heads of a cache buffer.
+  # The bytes of one row and position of the buffers, the most heads of a cache buffer, and the
+  # bytes of one row and position of the largest buffer.
   defp position_sizes(ctx) do
     ctx.buffers
     |> Enum.filter(&(&1 in ctx.cache))
@@ -4114,7 +4316,9 @@ defmodule Transmuter.Generation do
       {_kind, bits} = Nx.Type.normalize!(type)
       {heads * head_dim * div(bits, 8), heads}
     end)
-    |> Enum.reduce({4, 0}, fn {bytes, h}, {sum, heads} -> {sum + bytes, max(heads, h)} end)
+    |> Enum.reduce({4, 0, 4}, fn {bytes, h}, {sum, heads, largest} ->
+      {sum + bytes, max(heads, h), max(largest, bytes)}
+    end)
   end
 
   defp bf16_cache?(ctx) do
@@ -4126,19 +4330,26 @@ defmodule Transmuter.Generation do
 
   @doc false
   # The error of a server whose group of `rows` rows at `capacity` does not fit the device. The
-  # estimate and the budget are those of largest_capacity/4: the peak with the `live` bytes in
-  # use, and 95% of `limit`.
+  # estimate and the budget are those of largest_capacity/4, or of pool_blocks/4 for the pool of
+  # a paged cache: the peak with the `live` bytes in use, and 95% of `limit`.
   def memory_error(ctx, rows, live, limit, capacity) do
     budget =
       if limit,
         do: "#{round(0.95 * limit)} bytes, 95% of the :device_memory of #{limit} bytes",
         else: "not known"
 
+    {pool, peak} =
+      if paged?(ctx) and ctx.pool_blocks,
+        do:
+          {" and a pool of #{ctx.pool_blocks} blocks",
+           pool_peak(ctx, rows, live, ctx.pool_blocks)},
+        else: {"", peak(ctx, rows, live, capacity)}
+
     ArgumentError.exception(
-      "the server cannot start: a :capacity of #{capacity} rows with #{rows} :slots needs " <>
-        "about #{peak(ctx, rows, live, capacity)} bytes of device memory with the #{live} " <>
-        "bytes in use, and the budget is #{budget}. Give a smaller :capacity, fewer :slots " <>
-        "or a :device_memory that the device has"
+      "the server cannot start: a :capacity of #{capacity} rows#{pool} with #{rows} :slots " <>
+        "needs about #{peak} bytes of device memory with the #{live} bytes in use, and the " <>
+        "budget is #{budget}. Give a smaller :capacity, fewer :slots or a :device_memory that " <>
+        "the device has"
     )
   end
 
@@ -4296,7 +4507,8 @@ defmodule Transmuter.Generation do
       @position_offset => runs(offsets),
       @key_mask => masks,
       @logit_index => runs(logit_index),
-      @chunk_row => runs([chunk_row])
+      @chunk_row => runs([chunk_row]),
+      @block_table => if(paged?(ctx), do: runs(block_table(state)), else: [])
     }
 
     inputs =
@@ -4342,7 +4554,8 @@ defmodule Transmuter.Generation do
 
   # The offset of the positions of each row of a decoder with the position offset of
   # MergedDecoder: the valid rows of the row less the capacity.
-  defp position_offset(_ctx, state), do: for(past <- state.lengths, do: [past - state.capacity])
+  defp position_offset(ctx, state),
+    do: for(past <- state.lengths, do: [past - past_rows(ctx, state)])
 
   # The rows of a step need one length of the cache in :grow, where the positions come from it.
   defp one_length?(ctx), do: ctx.mode == :grow
@@ -4383,7 +4596,7 @@ defmodule Transmuter.Generation do
 
     offsets =
       if @position_offset in ctx.model.inputs,
-        do: [Enum.with_index(hd(positions), fn p, t -> p - state.capacity - t end)],
+        do: [Enum.with_index(hd(positions), fn p, t -> p - past_rows(ctx, state) - t end)],
         else: []
 
     {ends, positions, offsets, logit_index, row}

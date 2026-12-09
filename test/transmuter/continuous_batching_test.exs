@@ -652,6 +652,49 @@ defmodule Transmuter.ContinuousBatchingTest do
     assert capacity.(server) == 512
   end
 
+  # With kv_cache: :paged and compile_steps: true, the server compiles the steps of each width
+  # of the block table before it starts. A stream and two requests that join it then compile
+  # nothing, and each gives the text that it gives alone.
+  @tag ci_partition: 7
+  test "a paged server compiles nothing after compile_steps and gives each request its text alone" do
+    source = {:hf, "HuggingFaceTB/SmolLM2-135M-Instruct"}
+    opts = [strategy: :greedy, max_new_tokens: 40] ++ @opts
+    inputs = [@fox, "Once upon a time", "Why is the sky blue?"]
+    single = Text.generation(source, opts)
+    alone = for input <- inputs, do: hd(Nx.Serving.run(single, input).results).text
+    parent = self()
+    id = make_ref()
+
+    spec = [source: source, slots: 2, capacity: 512, compile_steps: true, kv_cache: :paged]
+    server = start_supervised!({ContinuousBatching, spec ++ opts})
+
+    :telemetry.attach(
+      id,
+      [:transmuter, :segment, :compile, :stop],
+      fn _event, _measurements, metadata, _config ->
+        if self() == server, do: send(parent, {id, metadata.shapes})
+      end,
+      nil
+    )
+
+    streamer =
+      Task.async(fn ->
+        server
+        |> ContinuousBatching.stream(hd(inputs))
+        |> Enum.map_join(fn chunk ->
+          send(parent, {id, :chunk})
+          chunk
+        end)
+      end)
+
+    assert_receive {^id, :chunk}, 60_000
+    others = ContinuousBatching.run(server, tl(inputs))
+    texts = [Task.await(streamer, :infinity) | Enum.map(others, &hd(&1.results).text)]
+    :telemetry.detach(id)
+    refute_received {^id, [_ | _]}
+    assert texts == alone
+  end
+
   # A server with compile_steps runs one step of each shape before it starts. Then a stream
   # starts in an idle group, where its prompt runs in one part, two requests join it with parts
   # of at most 64 tokens, and the answers of 300 tokens take the buffers from 256 to 384 rows.
