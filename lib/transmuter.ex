@@ -16,7 +16,7 @@ defmodule Transmuter do
   `Nx.Defn.jit/2`, gradients or eager execution.
   """
 
-  @compile {:no_warn_undefined, Transmuter.EMLX}
+  @compile {:no_warn_undefined, [Transmuter.EMLX, EXLA.Client, EMLX]}
 
   alias Nx.Defn.{Compiler, Expr}
   alias Transmuter.{DeferredTensor, Ops}
