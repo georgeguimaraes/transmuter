@@ -678,7 +678,7 @@ defmodule Transmuter.Serving do
   @prompt_widths for exponent <- 12..20, do: 2 ** exponent
 
   @doc """
-  Returns an `Nx.Serving` that generates tokens with a context of `Transmuter.Generation`. The rows of a batch generate together. `tokenizer` decodes the text of a stream.
+  Returns an `Nx.Serving` that generates tokens with a context of `Transmuter.Generation`. The rows of a batch generate together. The `:decode` of the task, else `tokenizer`, decodes the text of a stream.
 
   `task` is a map:
 
@@ -691,6 +691,8 @@ defmodule Transmuter.Serving do
     * `:prepare` can take the place of `:init`. It takes the defn options and returns a function from the tensors and the prompts of a batch to the other inputs of `generate`, such as the image features of the prompts or the outputs of an encoder. Its tensors stay on the host and have no padding rows, so the function moves to the device only what it uses, such as the images without the tiles of zeros. The serving calls `generate` with these inputs one time. `Transmuter.ContinuousBatching` calls the function on the tensors and the prompt of each request alone. A task with an encoder has both: the serving uses `:init`, which encodes a batch of the batch size in one compiled shape, and the server uses `:prepare`.
 
     * `:postprocess` takes the list of the integers of each run of an input, and the runs from `:preprocess` for this input, and returns the result.
+
+    * `:decode` takes the token ids of a row and returns their text. A stream decodes its tokens with it, so a task whose `:postprocess` decodes with the same function gives the same text in a stream and in a result. The default decodes without the special tokens, as `Transmuter.Tokenizer.decode/3`.
 
     * `:keys` lists the keys of the runs. The default is `[nil]`.
 
@@ -789,7 +791,7 @@ defmodule Transmuter.Serving do
     end)
     |> generation_postprocessing(
       ctx.model[:source],
-      {tokenizer, postprocess},
+      {decoder(task, tokenizer), postprocess},
       stream?,
       {opts[:stream_done], ctx.token_logprobs?}
     )
@@ -898,10 +900,15 @@ defmodule Transmuter.Serving do
   defp integer(value) when is_integer(value), do: value
   defp integer(value), do: Generation.to_bits(value)
 
-  defp generation_postprocessing(serving, source, {tokenizer, postprocess}, stream?, flags) do
+  @doc false
+  # The :decode of the task, else the decode of the tokenizer without the special tokens.
+  def decoder(task, tokenizer),
+    do: Map.get_lazy(task, :decode, fn -> &Tokenizer.decode(tokenizer, &1) end)
+
+  defp generation_postprocessing(serving, source, {decode, postprocess}, stream?, flags) do
     if stream? do
       client_postprocessing(serving, source, fn stream, {false, [[run]]}, stop ->
-        stream_text(stream, tokenizer, run.summary, flags, &stop.(true, &1))
+        stream_text(stream, decode, run.summary, flags, &stop.(true, &1))
       end)
     else
       client_postprocessing(serving, source, fn result, {multi?, runs}, stop ->
@@ -939,9 +946,9 @@ defmodule Transmuter.Serving do
   # part of a character, and a tokenizer can add or remove the space before a word from
   # the tokens around it. A newline or a CJK character ends a chunk at once, and the
   # pending tokens start again after a newline.
-  # `finish` gets the output tokens and the monotonic time of the first token when the stream
-  # ends or halts.
-  def stream_text(stream, tokenizer, summary, {done?, logprobs?}, finish \\ fn _ -> :ok end) do
+  # `decode` turns the pending token ids into text. `finish` gets the output tokens and the
+  # monotonic time of the first token when the stream ends or halts.
+  def stream_text(stream, decode, summary, {done?, logprobs?}, finish \\ fn _ -> :ok end) do
     state = %{ids: [], logprobs: [], count: 0, sent: 0, finished?: false, first: nil}
     logprob = if logprobs?, do: &[Nx.to_number(&1.logprob[0])], else: fn _event -> [] end
 
@@ -969,7 +976,7 @@ defmodule Transmuter.Serving do
               %{state | ids: state.ids ++ [token], logprobs: logprobs, count: count, first: first}
             end
 
-          text = tokenizer |> Tokenizer.decode(state.ids) |> binary_slice(state.sent..-1//1)
+          text = state.ids |> decode.() |> binary_slice(state.sent..-1//1)
           {chunk, state} = chunk(text, finished?, state)
 
           done =

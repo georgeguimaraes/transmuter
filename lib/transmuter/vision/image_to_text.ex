@@ -216,9 +216,19 @@ defmodule Transmuter.Vision.ImageToText do
       ]
     end
 
+    # The text of post_process_generation: with the special tokens, such as the location
+    # tokens, without <s> and </s>, and without spaces at the ends. A stream decodes its tokens
+    # with this function, so its chunks join to the same text.
+    decode = fn ids ->
+      tokenizer
+      |> Tokenizer.decode(ids, skip_special_tokens: false)
+      |> String.replace(["<s>", "</s>"], "")
+      |> String.trim()
+    end
+
     postprocess = fn [integers], [run] ->
       {ids, logprobs} = Serving.tokens(integers, ctx.token_logprobs?)
-      text = Tokenizer.decode(tokenizer, ids, skip_special_tokens: false)
+      text = decode.(ids)
       result = Florence2Processor.parse(processor, run.task, text, run.size)
       %{results: [Serving.token_logprobs(result, logprobs, ctx.token_logprobs?)]}
     end
@@ -227,6 +237,7 @@ defmodule Transmuter.Vision.ImageToText do
       validate: &validate(&1, true),
       preprocess: preprocess,
       postprocess: postprocess,
+      decode: decode,
       keys: lengths
     }
 

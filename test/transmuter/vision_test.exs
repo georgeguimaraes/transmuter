@@ -337,6 +337,10 @@ defmodule Transmuter.VisionTest do
     batched = Vision.image_to_text(@florence_tiny, [compile: [batch_size: 2]] ++ opts)
     assert Nx.Serving.run(batched, inputs) == expected
 
+    # A stream decodes its tokens as :postprocess does, with the special tokens.
+    stream = Vision.image_to_text(@florence_tiny, [stream: true] ++ opts)
+    for input <- inputs, do: assert(Enum.join(Nx.Serving.run(stream, input)) == "<pad>")
+
     assert_raise ArgumentError, ~r/the task <CAPTION> takes no :text/, fn ->
       Nx.Serving.run(Vision.image_to_text(@florence_tiny, opts), %{image: @image, text: "cats"})
     end

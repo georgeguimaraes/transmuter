@@ -184,7 +184,7 @@ defmodule Transmuter.ContinuousBatching do
     state = %{
       name: opts[:name],
       ctx: ctx,
-      tokenizer: tokenizer,
+      decode: Serving.decoder(task, tokenizer),
       task: task,
       slots: opts[:slots],
       max_queue: opts[:max_queue] || 4 * opts[:slots],
@@ -337,7 +337,7 @@ defmodule Transmuter.ContinuousBatching do
         end
       )
 
-    Serving.stream_text(events, info.tokenizer, run.summary, {opts[:stream_done], info.logprobs?})
+    Serving.stream_text(events, info.decode, run.summary, {opts[:stream_done], info.logprobs?})
   end
 
   defp stream_on(pid, _server, input, opts, reason), do: remote_stream(pid, input, opts, reason)
@@ -399,12 +399,12 @@ defmodule Transmuter.ContinuousBatching do
     QueueFullError -> with_room(pids, fun)
   end
 
-  # The task, the tokenizer and the flags of a server on this node, which it puts in
+  # The task, the decode of its text and the flags of a server on this node, which it puts in
   # :persistent_term when it starts (see Transmuter.Shared.publish/3), so a caller does not
   # wait for a step of the server to read them.
   defp info!(pid, call), do: :persistent_term.get({__MODULE__, pid}, nil) || exit({:noproc, call})
 
-  # The validation, the postprocessing and the tokenizer of a request stay on the node of the
+  # The validation, the postprocessing and the decode of a request stay on the node of the
   # server: a proxy process there runs run/3 or stream/3, and exits with the result, as the
   # process of a distributed call of Nx.Serving does. The caller only monitors the proxy, so
   # it gets each end of the proxy as an exit of a local call. The timeout goes as a duration,
@@ -815,7 +815,7 @@ defmodule Transmuter.ContinuousBatching do
     info = %{
       pid: self(),
       task: Map.take(state.task, [:validate, :postprocess]),
-      tokenizer: state.tokenizer,
+      decode: state.decode,
       logprobs?: ctx.token_logprobs?,
       max_new_tokens: ctx.max_new_tokens,
       max_queue: state.max_queue,
