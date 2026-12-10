@@ -63,6 +63,7 @@ defmodule Transmuter.MixProject do
         "guides/language_models.md": [title: "Language models with a KV cache"],
         "guides/graph_breaks.md": [title: "Compiling and graph breaks"],
         "guides/backends_and_performance.md": [title: "Backends and performance"],
+        "guides/benchmarks.md": [title: "Benchmarks against other engines"],
         "guides/telemetry.md": [title: "Telemetry in production"],
         "guides/distributed.md": [title: "Distributed nodes"],
         "guides/supported_operators.md": [title: "Supported operators and data types"],
@@ -82,6 +83,7 @@ defmodule Transmuter.MixProject do
           guides/language_models.md
           guides/graph_breaks.md
           guides/backends_and_performance.md
+          guides/benchmarks.md
           guides/telemetry.md
           guides/distributed.md
           guides/supported_operators.md

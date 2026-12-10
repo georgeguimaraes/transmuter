@@ -128,7 +128,7 @@ Transmuter runs the graph that is in the file, and nothing more. The graph of al
 - **EMLX** runs on Apple silicon, on the Metal GPU or on the CPU. On the GPU, the 4-bit and 8-bit `MatMulNBits` weights stay packed as MLX quantized tensors.
 - **EXLA** runs on NVIDIA GPUs with CUDA, or on the CPU. On these devices, 4-bit and 8-bit weights become float weights when the model loads.
 
-Half-precision exports run in native f16 or bf16 by default. `compute_type: :f32` runs them in f32, as ONNX Runtime on the CPU does. The [Backends and performance](guides/backends_and_performance.md) guide gives the options, the memory and the benchmarks of each backend.
+Half-precision exports run in native f16 or bf16 by default. `compute_type: :f32` runs them in f32, as ONNX Runtime on the CPU does. The [Backends and performance](guides/backends_and_performance.md) guide gives the options, the memory and the benchmarks of each backend. [Benchmarks against other engines](guides/benchmarks.md) compares Transmuter with vLLM, mistral.rs, candle and Bumblebee.
 
 ## Guides
 
@@ -139,6 +139,7 @@ Half-precision exports run in native f16 or bf16 by default. `compute_type: :f32
 - [Language models with a KV cache](guides/language_models.md): decoder exports, a static KV cache and quantized exports.
 - [Compiling and graph breaks](guides/graph_breaks.md): graph breaks, static inputs and the view of the graph.
 - [Backends and performance](guides/backends_and_performance.md): EMLX and EXLA, compute types, memory and benchmarks.
+- [Benchmarks against other engines](guides/benchmarks.md): serving throughput against vLLM and mistral.rs, decode speed against candle, and model breadth.
 - [Telemetry in production](guides/telemetry.md): the events and the metrics for an application.
 - [Distributed nodes](guides/distributed.md): call models on the nodes of an Erlang cluster.
 - [Supported operators and data types](guides/supported_operators.md): the operators, the data types and the values that are not tensors.

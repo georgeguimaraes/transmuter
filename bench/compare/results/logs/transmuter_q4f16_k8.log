@@ -1,10 +1,11 @@
-LOAD 907.9 ms, COMPILE call 741.5 ms, variant q4f16, prompt 134 tokens, decode_steps 8, mode in_place
-** (EMLX.NIFError) [tensordot] a and b must have the same shape on the contracted axes. in NIF.eval_program/2
-    (emlx 0.6.0) lib/emlx.ex:1788: EMLX.await_worker/4
-    (emlx 0.6.0) lib/emlx.ex:2101: anonymous fn/12 in EMLX.native_compile/4
-    (nx 1.1.0) lib/nx/defn.ex:332: anonymous fn/4 in Nx.Defn.compile/3
-    (transmuter 3.0.0) lib/transmuter/graph_breaks.ex:853: Transmuter.GraphBreaks.call_compiled/3
-    (transmuter 3.0.0) lib/transmuter/graph_breaks.ex:202: anonymous fn/4 in Transmuter.GraphBreaks.run_compiled_fast/4
-    (transmuter 3.0.0) lib/transmuter/graph_breaks.ex:273: Transmuter.GraphBreaks.with_graph/2
-    (transmuter 3.0.0) lib/transmuter/graph_breaks.ex:156: anonymous fn/3 in Transmuter.GraphBreaks.instrument/2
-    (telemetry 1.4.3) /Users/george/code/transmuter/.claude/worktrees/agent-abc04a87d692416c2/deps/telemetry/src/telemetry.erl:377: :telemetry.span/3
+LOAD 1114.8 ms, COMPILE call 520.9 ms, variant q4f16, prompt 134 tokens, decode_steps 8, mode in_place
+WARMUP: prompt_tokens=134 new_tokens=256 ttft_ms=187.8 decode_tok_s=66.7 total_ms=4011.3
+FIRST20_IDS: [14374, 576, 50769, 8445, 323, 11445, 28580, 389, 4505, 27133, 220, 16, 19, 20, 15, 323, 220, 16, 21, 20]
+FIRST20_TEXT: "### The Printing Press and Its Impact on Europe Between 1450 and 165"
+TEXT: "### The Printing Press and Its Impact on Europe Between 1450 and 1650\n\nThe invention of the printing press by Johannes Gutenberg in the 14th century marked a revolutionary shift in the way knowledge was transmitted across Europe. This invention, which allowed for the mass production of books, not on"
+RUN 1: prompt_tokens=134 new_tokens=256 ttft_ms=112.2 decode_tok_s=112.7 total_ms=2375.1
+RUN 2: prompt_tokens=134 new_tokens=256 ttft_ms=105.6 decode_tok_s=111.1 total_ms=2401.1
+RUN 3: prompt_tokens=134 new_tokens=256 ttft_ms=107.0 decode_tok_s=111.9 total_ms=2386.3
+NOCALLBACK 1: new_tokens=256 total_ms=2385.3
+NOCALLBACK 2: new_tokens=256 total_ms=2396.7
+NOCALLBACK 3: new_tokens=256 total_ms=2388.6

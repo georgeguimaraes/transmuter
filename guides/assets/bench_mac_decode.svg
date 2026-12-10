@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 340" width="720" height="340" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img">
+<title>Decode tokens per second on an Apple M2 Pro</title>
+<style>
+.bg { fill: #ffffff; } .ring { stroke: #ffffff; } .grid { stroke: #e5e5e5; } .t1 { fill: #191919; } .t2 { fill: #666666; } .other { fill: #b3b3b3; } .l1 { stroke: #257de0; } .f1 { fill: #257de0; } .l2 { stroke: #f47230; } .f2 { fill: #f47230; } .l3 { stroke: #00b894; } .f3 { fill: #00b894; } .l4 { stroke: #f2a600; } .f4 { fill: #f2a600; }
+@media (prefers-color-scheme: dark) { .bg { fill: #191919; } .ring { stroke: #191919; } .grid { stroke: #333333; } .t1 { fill: #efefef; } .t2 { fill: #9c9c9c; } .other { fill: #5c5c5c; } .l1 { stroke: #338ced; } .f1 { fill: #338ced; } .l2 { stroke: #e76624; } .f2 { fill: #e76624; } .l3 { stroke: #00a888; } .f3 { fill: #00a888; } .l4 { stroke: #d28e05; } .f4 { fill: #d28e05; } }
+</style>
+<rect class="bg" width="720" height="340" rx="8"/>
+<text x="16.0" y="24.0" class="t1" font-size="15" text-anchor="start" font-weight="600">Decode tokens per second on an Apple M2 Pro, Qwen3-0.6B, one stream</text>
+<text x="16.0" y="42.0" class="t2" font-size="12" text-anchor="start" font-weight="normal">Median of 3 runs, 256 new tokens</text>
+<text x="16.0" y="78.0" class="t2" font-size="12" text-anchor="start" font-weight="600">fp16</text>
+<text x="190.0" y="101.0" class="t1" font-size="12" text-anchor="end" font-weight="normal">Transmuter, decode_steps 1</text>
+<path d="M200,88 h189.6 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-189.6 z" class="f1" style="stroke: none"/>
+<text x="399.6" y="101.0" class="t1" font-size="12" text-anchor="start" font-weight="normal">63.7</text>
+<text x="190.0" y="127.0" class="t1" font-size="12" text-anchor="end" font-weight="normal">Transmuter, decode_steps 8</text>
+<path d="M200,114 h216.7 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-216.7 z" class="f1" style="stroke: none"/>
+<text x="426.7" y="127.0" class="t1" font-size="12" text-anchor="start" font-weight="normal">72.6</text>
+<text x="190.0" y="153.0" class="t1" font-size="12" text-anchor="end" font-weight="normal">candle</text>
+<path d="M200,140 h233.1 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-233.1 z" class="other" style="stroke: none"/>
+<text x="443.1" y="153.0" class="t1" font-size="12" text-anchor="start" font-weight="normal">78.0</text>
+<text x="190.0" y="179.0" class="t1" font-size="12" text-anchor="end" font-weight="normal">mistral.rs</text>
+<path d="M200,166 h260.2 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-260.2 z" class="other" style="stroke: none"/>
+<text x="470.2" y="179.0" class="t1" font-size="12" text-anchor="start" font-weight="normal">86.9</text>
+<text x="16.0" y="212.0" class="t2" font-size="12" text-anchor="start" font-weight="600">4-bit: ONNX q4f16 for Transmuter, GGUF Q4_K_M for the others</text>
+<text x="190.0" y="235.0" class="t1" font-size="12" text-anchor="end" font-weight="normal">Transmuter, decode_steps 1</text>
+<path d="M200,222 h284.8 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-284.8 z" class="f1" style="stroke: none"/>
+<text x="494.8" y="235.0" class="t1" font-size="12" text-anchor="start" font-weight="normal">95.0</text>
+<text x="190.0" y="261.0" class="t1" font-size="12" text-anchor="end" font-weight="normal">Transmuter, decode_steps 8</text>
+<path d="M200,248 h336.2 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-336.2 z" class="f1" style="stroke: none"/>
+<text x="546.2" y="261.0" class="t1" font-size="12" text-anchor="start" font-weight="normal">111.9</text>
+<text x="190.0" y="287.0" class="t1" font-size="12" text-anchor="end" font-weight="normal">candle</text>
+<path d="M200,274 h300.9 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-300.9 z" class="other" style="stroke: none"/>
+<text x="510.9" y="287.0" class="t1" font-size="12" text-anchor="start" font-weight="normal">100.3</text>
+<text x="190.0" y="313.0" class="t1" font-size="12" text-anchor="end" font-weight="normal">mistral.rs</text>
+<path d="M200,300 h328.9 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-328.9 z" class="other" style="stroke: none"/>
+<text x="538.9" y="313.0" class="t1" font-size="12" text-anchor="start" font-weight="normal">109.5</text>
+</svg>
