@@ -3417,7 +3417,64 @@ defmodule Transmuter.GenerationMemoryTest do
     defn_options: Transmuter.TestBackend.compiler_opts()
   ]
 
+  import Transmuter.TestBackend
+
   alias Transmuter.Generation
+
+  # On EMLX, the outputs of a call are lazy. A decode step writes the new rows of the KV cache
+  # into the buffers of the step before only because generation releases the old buffers
+  # (release/2) before it reads an output. A read before that release makes MLX copy the whole
+  # cache in each call: 4.5 ms for each call at 470 MB for Qwen3-0.6B fp16 on the GPU of a Mac.
+  # So the device pointers of the cache buffers stay the same over the steps of one token
+  # (decode_steps 1) and over decode loops (decode_steps 4). MLX sometimes gives one buffer a
+  # new pointer, 1 of 540 in a run of SmolLM2-135M, so the test counts each buffer of 6 calls. In the
+  # control, the call reads its outputs before it returns, and no buffer keeps its pointer.
+  needs(:emlx)
+
+  test "the decode steps write the KV cache in place on EMLX" do
+    opts = [outputs: &Generation.outputs/1, variant: :fp32] ++ @opts
+    source = {:hf, "HuggingFaceTB/SmolLM2-135M-Instruct"}
+    {repo, model, _tokenizer} = Transmuter.Serving.load!(source, opts, :fp32)
+    repo = %{repo | generation_config: %{"eos_token_id" => -1}}
+
+    pointers =
+      &Map.new(&1.state.cache, fn {name, t} -> {name, EMLX.tensor_data_ptr(t.data.ref)} end)
+
+    # The fraction of the buffers that keep their pointer in 6 calls, after the prompt step and
+    # the first loops of a new row (1, 2 and 4 steps).
+    kept = fn ctx, k ->
+      request = %{row: 0, prompt: [1, 9690, 198, 2683, 314], seed: 0, budget: 40}
+      group = Generation.admit(ctx, Generation.open(ctx, 1), [request])
+      group = Enum.reduce(1..4, group, fn _call, group -> Generation.next(ctx, group, k) end)
+
+      {group, kept} =
+        Enum.reduce(1..6, {group, []}, fn _call, {group, kept} ->
+          before = pointers.(group)
+          group = Generation.next(ctx, group, k)
+          {group, kept ++ for({name, pointer} <- pointers.(group), do: pointer == before[name])}
+        end)
+
+      Generation.finish(group)
+      Enum.count(kept, & &1) / length(kept)
+    end
+
+    read = fn run ->
+      fn inputs, static ->
+        outputs = run.(inputs, static)
+        for {_name, t = %Nx.Tensor{}} <- outputs, do: EMLX.eval(t.data.ref)
+        outputs
+      end
+    end
+
+    for k <- [1, 4] do
+      opts = [strategy: :greedy, max_new_tokens: 40, decode_steps: k]
+      ctx = Generation.compile(Generation.context(repo, model, opts), 1, @opts[:defn_options])
+      loops = ctx.run_steps && Map.new(ctx.run_steps, fn {steps, run} -> {steps, read.(run)} end)
+      control = %{ctx | run: read.(ctx.run), run_steps: loops}
+      assert kept.(ctx, k) >= 0.9, "decode_steps #{k}"
+      assert kept.(control, k) == 0.0, "decode_steps #{k}"
+    end
+  end
 
   # Generation frees the device tensors that it makes: the dead cache of each step, and the
   # cache and the rest of the state of a group when it ends. So after a request, the client
