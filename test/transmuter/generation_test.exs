@@ -689,10 +689,11 @@ defmodule Transmuter.GenerationTest do
 
   # When requests can join, each row of GPT-2 runs its prompt on the branch with cache and
   # counts only its own rows, so prompts of 600, 500 and 400 tokens share one group. The first
-  # step takes 512 tokens of each prompt and ends the prompts of 500 and 400 tokens. The other
-  # two rows then take a new token in each step, so the prompt of 600 tokens takes 64 and then
-  # 24 tokens. The write offset ends at 655 rows: 3 prompt steps and 15 steps of new tokens,
-  # and each row gives the greedy tokens of the cache of exact length.
+  # step takes 512 tokens of each prompt, the smallest width that holds the shortest prompt,
+  # and ends the prompts of 500 and 400 tokens. The other two rows then take a new token in
+  # each step, so the prompt of 600 tokens takes 64 and then 24 tokens. The write offset ends
+  # at 655 rows: 3 prompt steps and 15 steps of new tokens, and each row gives the greedy
+  # tokens of the cache of exact length.
   @tag ci_partition: 5
   test "the rows of a merged decoder share one group when each row fits its causal table" do
     {repo, model} = gpt2()
@@ -1508,11 +1509,12 @@ defmodule Transmuter.GenerationTest do
   end
 
   # A request that joins writes its prompt parts at the write offset, so a join can pass the
-  # capacity. The first row has a prompt of 200 tokens, which runs in steps of 64, 64, 64 and 16
-  # tokens (its last 8 tokens pad to 16), and then 44 steps of one token, so the offset is 252
-  # of 256 rows. The prompt of 20 tokens that joins then runs in a step of 32 rows at that
-  # offset, so its admission compacts the buffers into 320 rows (the 244 valid rows of the first
-  # row, 32 rows and 44 free rows), and the step does not move them again. Each row gives the tokens that it gives alone.
+  # capacity. The first row has a prompt of 200 tokens, which runs in one step of 256 tokens, so
+  # it writes 56 rows of padding. The first step of one token does not fit, so a compaction drops
+  # these rows, and after 52 steps of one token the offset is 252 of 256 rows. The prompt of 20
+  # tokens that joins then runs in a step of 32 rows at that offset, so its admission compacts
+  # the buffers into 320 rows (the 252 valid rows of the first row, 32 rows and 36 free rows),
+  # and the step does not move them again. Each row gives the tokens that it gives alone.
   @tag ci_partition: 10
   test "a request that joins past the capacity compacts the buffers before its prompt" do
     opts = [outputs: &Generation.outputs/1, variant: :fp32] ++ @opts
@@ -1535,13 +1537,13 @@ defmodule Transmuter.GenerationTest do
     {group, capacities} =
       compiled_capacities(fn ->
         group = Generation.admit(ctx, Generation.open(ctx, 2), [request.(0, long, 60)])
-        group = Enum.reduce(1..48, group, fn _step, group -> Generation.next(ctx, group) end)
+        group = Enum.reduce(1..53, group, fn _step, group -> Generation.next(ctx, group) end)
         assert {group.state.used, group.state.capacity} == {252, 256}
         assert group.state.used + length(joining) > group.state.capacity
         group = Generation.admit(ctx, group, [request.(1, joining, 10)])
-        assert {group.state.used, group.state.capacity} == {244, 320}
+        assert {group.state.used, group.state.capacity} == {252, 320}
         group = Generation.next(ctx, group)
-        assert {group.state.used, group.state.capacity} == {276, 320}
+        assert {group.state.used, group.state.capacity} == {284, 320}
         run_until(ctx, group, &Enum.all?(&1.done))
       end)
 
@@ -1908,9 +1910,9 @@ defmodule Transmuter.GenerationTest do
   # that decodes takes a new token in each step of a join. A prompt of 37 tokens joins in one
   # step of 64 tokens. A prompt of 600 tokens joins in steps of at most 64 tokens (9 steps of
   # 64 and one of 24).
-  # Alone, in an idle group, it runs in steps of 512, 64 and 24 tokens: each part is the
-  # largest width that the rest fills. So the row that decodes gets 10 tokens during the join.
-  # The prompt of 600 tokens is longer
+  # Alone, in an idle group, it runs in steps of 512 and 88 tokens: each part is at most the
+  # largest width, and the last part pads to the width of 128 that holds it. So the row that
+  # decodes gets 10 tokens during the join. The prompt of 600 tokens is longer
   # than the 256 rows of the buffers, so the admit grows them before it writes the tokens of
   # the prompt. Each row gives the tokens that it gives alone, with greedy selection and with
   # sampling. The rows run 80 tokens and the joins 16, with no eos before, so the row that
@@ -1936,7 +1938,7 @@ defmodule Transmuter.GenerationTest do
 
       idle = Generation.admit(ctx, Generation.open(ctx, 2), [request.(0, long, 13, 16)])
       {idle, steps} = steps_until(ctx, idle, &(Enum.at(&1.ids, 0) != []))
-      assert steps == 3
+      assert steps == 2
       Generation.finish(idle)
 
       group = Generation.admit(ctx, Generation.open(ctx, 2), [request.(0, story, 7, 80)])
@@ -2064,9 +2066,10 @@ defmodule Transmuter.GenerationTest do
   # with 512 tokens left takes a step of 512. The largest capacity is 2048 rows. In the first
   # group, the ended row 0 is at about 1700 rows: it writes the padding of the step from its
   # first row, so the step fits. In the second group, the ended row 0 is short, and row 1, with
-  # its prompt almost run, is at 1664 rows: the step stays at 64, the room that is left after
-  # row 1. Each row that runs to its end gives the tokens that it gives alone, in :in_place
-  # and in :append.
+  # its prompt almost run, is at 1664 rows: the step takes 256 tokens, the smallest width that
+  # holds the 136 tokens left of row 1, and it fits the 384 rows that are left after row 1.
+  # Each row that runs to its end gives the tokens that it gives alone, in :in_place and in
+  # :append.
   @tag ci_partition: 10
   test "a step after a row that ends early fits the largest capacity" do
     for source <- [
@@ -2111,7 +2114,10 @@ defmodule Transmuter.GenerationTest do
       group = Generation.admit(ctx, group, [request.(2, joining, 4)])
       group = run_until(ctx, group, &(left.(&1, 1) <= 136))
       assert {Enum.at(group.done, 0), left.(group, 2) >= 512} == {false, true}
-      group = run_until(ctx, Generation.cancel(group, 0), &Enum.all?(&1.done))
+      before = left.(group, 2)
+      group = Generation.next(ctx, Generation.cancel(group, 0))
+      assert left.(group, 2) == before - 256
+      group = run_until(ctx, group, &Enum.all?(&1.done))
       assert row_tokens(group, 1) == alone.(near, 4), inspect(source)
       assert row_tokens(group, 2) == alone.(joining, 4), inspect(source)
     end
@@ -2230,10 +2236,11 @@ defmodule Transmuter.GenerationTest do
   #   rows, more than 512. The count of tokens gives 506. In :in_place, the request runs in a
   #   ragged step, where the row that runs writes one token, so it needs the 487 rows of that
   #   row.
-  # - In a cache of 1000 rows, a prompt of 965 tokens ends with a part of 5 tokens at 960
-  #   rows, which writes 64 rows, so 1024 rows.
-  # - In a cache of 512 rows, a prompt of 450 tokens alone needs 512 rows: a last part of 2
-  #   tokens at 448 rows. It runs to its end and gives the tokens that it gives alone.
+  # - In a cache of 1000 rows, a prompt of 965 tokens runs in parts of 512, 384 and 64 tokens,
+  #   each the largest width that fits the rows that are left, and ends with a part of 5
+  #   tokens at 960 rows, which writes 64 rows, so 1024 rows.
+  # - In a cache of 512 rows, a prompt of 450 tokens alone runs in one step of 512, which
+  #   writes 512 rows. It runs to its end and gives the tokens that it gives alone.
   # Both modes of buffers give the same counts.
   @tag ci_partition: 10
   test "the rows that a request needs count the width of each step" do
@@ -2261,7 +2268,7 @@ defmodule Transmuter.GenerationTest do
       assert Generation.rows_needed(batch, group, [request.(1, 40)]) == needed
       Generation.finish(group)
 
-      # A prompt of 965 tokens in an idle group runs in parts of 512, 7 x 64 and 5 tokens. The
+      # A prompt of 965 tokens in an idle group runs in parts of 512, 384, 64 and 5 tokens. The
       # last part runs at width 64 in :in_place, whose short prompts run alone and whose joins
       # have no width below 64, and at width 16 in :append. So it writes 1024 or 976 rows, more
       # than the prompt and a budget of 4 tokens.
@@ -2273,8 +2280,7 @@ defmodule Transmuter.GenerationTest do
       single = Generation.compile(ctx, 1, @opts[:defn_options])
       alone = single |> Generation.generate([prompt.(450)], [0]) |> hd() |> Enum.map(&hd/1)
       group = Generation.open(batch, 2)
-      rows = if mode == :in_place, do: 512, else: 481
-      assert Generation.rows_needed(batch, group, [request.(0, 450)]) == rows
+      assert Generation.rows_needed(batch, group, [request.(0, 450)]) == 512
       group = Generation.admit(batch, group, [request.(0, 450)])
       group = run_until(batch, group, &Enum.all?(&1.done))
       assert row_tokens(group, 0) == alone, inspect(mode)

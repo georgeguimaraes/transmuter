@@ -16,7 +16,7 @@ defmodule Transmuter.Generation do
 
   A merged decoder of optimum has a branch without cache and a branch with cache (`use_cache_branch`). The exports trace the branch with cache for one new token, and some of them, such as Whisper and Marian, have no causal mask in it, so a step of several tokens there gives wrong logits (ONNX Runtime gives the same).
 
-  A step whose rows with tokens have no cache yet runs on the branch without cache, because Nx has no tensors of length 0. This is the first step of a new group, or of a group whose other rows ended. This branch has the causal mask, so the step takes the parts of the prompts as for the other decoders. A prompt of up to 64 tokens runs in one step at the smallest power of two that holds it, so a short prompt, such as the 4 tokens of Whisper, runs at about its own length. A longer prompt takes parts of 64 or 512 tokens, as the other steps. Each row reads the logits at its last token, and the padding after a shorter part is in gap rows of the buffers. The other steps run on the branch with cache.
+  A step whose rows with tokens have no cache yet runs on the branch without cache, because Nx has no tensors of length 0. This is the first step of a new group, or of a group whose other rows ended. This branch has the causal mask, so the step takes the parts of the prompts as for the other decoders. A prompt of up to 64 tokens runs in one step at the smallest power of two that holds it, so a short prompt, such as the 4 tokens of Whisper, runs at about its own length. A longer prompt takes the parts of an idle group, as the other steps: up to 512 tokens in one step of 128, 256, 384 or 512 tokens. Each row reads the logits at its last token, and the padding after a shorter part is in gap rows of the buffers. The other steps run on the branch with cache.
 
   When requests can join a group (see "Logits"), the prompt of a request that joins running rows runs on the branch with cache, next to their new tokens. When each attention of the branch with cache that reads a buffer has a causal mask, as in GPT-2 and Florence-2, a step takes up to 64 tokens of the prompt, as for the other decoders. Otherwise, as in Whisper and Marian, a step takes one token of each prompt (see `Transmuter.Generation.MergedDecoder`). So each branch has the widths of its steps.
 
@@ -91,7 +91,7 @@ defmodule Transmuter.Generation do
 
   Generation reads the logits of one position of each row, at its last token. `context/4` puts a GatherND before the lm_head, the MatMul or MatMulNBits that gives `logits`: it takes the hidden state of one position of each row, from the input `transmuter.logit_index`. So the rows of a step can end their tokens at different positions, and the lm_head computes one position for each row. A decoder that declares `num_logits_to_keep`, such as Gemma 3, gets the static input 0, all positions, and the same gather. Between the lm_head and `logits`, the graph can have only operators that act on each position alone (Cast, Identity, Tanh, and Add, Sub, Mul or Div with one input that is not static) and `If` nodes, such as the `use_cache_branch` of a merged decoder. Each branch of an `If` gets its own gather before its lm_head, so the `If` gives the same shape from each branch. Each value on the way to `logits` has no other use. At another operator, such as a Reshape or the dynamic quantization of an lm_head, the graph stays as it is, the decoder computes the logits of all positions, and the selection reads the position of each row. `Transmuter.load!/2` does not change the graph.
 
-  When requests can join a group with other rows (`:in_place` and `:append` with greedy selection or sampling, and for a merged decoder an offset for each row and, with a cross-attention cache, a cross function), a prompt runs in the steps of the other rows. This is also the path of `generate/5` and of the servings of these decoders. Each step takes a part of each prompt from its front, and the new token of each other row, which takes the logits at its own position. A step has one of five widths: 1 for new tokens, 16, 32, 64 and 512 for prompt parts, and a shorter part pads to the smallest width that holds the longest part of the step. A decoder with ragged steps (see below) has no widths 16 and 32, because its prompts join the steps of the group only when no row takes a new token. Each step runs all rows of the group at its width, so its time grows with the width: for Qwen3-0.6B fp16 with 48 rows on CUDA (RTX 3060), a step takes 13 ms at width 1, 49 ms at 16, 88 ms at 32 and 165 ms at 64. A part takes the largest width that the longest prompt left fills and that the largest capacity holds after the longest row that has not ended, at least 64, and at most 64 when another row takes a new token. A row can end early, at an eos token or a cancel, and then a step can be wider than the steps that the admission of a request planned. A step of 64 tokens always fits the rows that the admission counted, and a wider step fits the room that is left. So the other rows wait at most one step of 64 tokens for a token, and a group has at most five step shapes for each capacity, whatever the timing of the requests (see `Transmuter.ContinuousBatching`). A prompt of 37 tokens runs in one step, and a prompt of 4000 tokens in an idle group in seven steps of 512 tokens and seven of at most 64. Against parts of each power of two, the time to the first token of one prompt alone is 0.80x for 100 tokens, 1.09x for 874 tokens and 1.18x for 4000 tokens on the GPU of a Mac, and 0.56x, 0.94x and 1.20x on CUDA, for SmolLM2-135M. In `:append`, all rows of a step write its width, so a join step of 64 tokens needs 64 free rows after the write offset, and a group can grow its buffers one capacity step earlier than with parts of each power of two. The other decoders run all prompts in parts that end all prompts in the same step, with no other rows (see "Merged decoders" and beam search).
+  When requests can join a group with other rows (`:in_place` and `:append` with greedy selection or sampling, and for a merged decoder an offset for each row and, with a cross-attention cache, a cross function), a prompt runs in the steps of the other rows. This is also the path of `generate/5` and of the servings of these decoders. Each step takes a part of each prompt from its front, and the new token of each other row, which takes the logits at its own position. A step has one of these widths: 1 for new tokens, 16, 32 and 64 for the prompt parts of a step where another row takes a new token, and 128, 256, 384 and 512 for the prompt parts of an idle group. A shorter part pads to the smallest width that holds the longest part of the step. A decoder with ragged steps (see below) has no widths 16 and 32, because its prompts join the steps of the group only when no row takes a new token. Each step runs all rows of the group at its width, so its time grows with the width: for Qwen3-0.6B fp16 with 48 rows on CUDA (RTX 3060), a step takes 13 ms at width 1, 49 ms at 16, 88 ms at 32 and 165 ms at 64. Each step also has a fixed cost, about 10 ms for Qwen3-0.6B with one row on the GPU of a Mac. When another row takes a new token, a part has at most 64 tokens. Otherwise, in an idle group, a part has at most the smallest width that holds the shortest prompt left, or else the largest width, and at least 64. The width must fit the rows that the largest capacity holds after the longest row that has not ended. So a prompt alone of up to 512 tokens runs in one step, and the shortest prompt of a batch ends in the first step without a pad to the width of a longer prompt. A row can end early, at an eos token or a cancel, and then a step can be wider than the steps that the admission of a request planned. A step of 64 tokens always fits the rows that the admission counted, and a wider step fits the room that is left. So the other rows wait at most one step of 64 tokens for a token, and a group has one step shape for each width at each capacity, whatever the timing of the requests (see `Transmuter.ContinuousBatching`). A prompt of 37 tokens runs in one step of 64, a prompt of 134 tokens in an idle group in one step of 256, and a prompt of 4000 tokens in eight steps of 512. The rule before took the largest width that the prompt fills, so 134 tokens ran in steps of 64, 64 and 6 tokens. For one prompt of Qwen3-0.6B fp16 alone, the first token comes in 78.1 ms against 87.3 ms with that rule for 134 tokens and 738 ms against 872 ms for 2000 tokens on the GPU of a Mac (M2 Pro), and in 31.9 ms against 37.5 ms and 253 ms against 296 ms on CUDA (RTX 3060). A prompt of 300 tokens runs in one step of 384 and takes 116 ms against 144 ms on the Mac and 48.7 ms against 53.0 ms on CUDA. In `:append`, all rows of a step write its width, so a join step of 64 tokens needs 64 free rows after the write offset, and a group can grow its buffers one capacity step earlier than with parts of each power of two. The other decoders run all prompts in parts that end all prompts in the same step, with no other rows (see "Merged decoders" and beam search).
 
   A step of a group runs all its rows at its width, also the rows that only take a new token, so a step of a short prompt in a group of many rows costs the width for each row: for Qwen3-0.6B fp16 with 48 rows on CUDA (RTX 3060), 49 ms at width 16 against 13 ms at width 1. Ragged steps remove this cost.
 
@@ -148,20 +148,18 @@ defmodule Transmuter.Generation do
   @join_tokens 64
 
   # The widths of the steps of a group: 1 for new tokens, the powers of two from 16 to
-  # @join_tokens for the shorter parts of the prompts, and 512 for the long parts in an idle
-  # group. Each step runs all rows of the group at its width, so its time grows with the
-  # width: a short prompt runs in a step of about its own length, not of @join_tokens. See
-  # step_width/1.
+  # @join_tokens for the shorter parts of the prompts, and 128, 256, 384 and 512 for the parts
+  # in an idle group. Each step runs all rows of the group at its width, so its time grows with
+  # the width: a short prompt runs in a step of about its own length, not of @join_tokens. Each
+  # step also has a fixed cost, so a prompt of up to 512 tokens in an idle group runs in one
+  # step. Few wide widths keep few shapes to compile. See step_width/2.
 
-  @step_widths [1] ++
-                 for(exponent <- 4..trunc(:math.log2(@join_tokens)), do: 2 ** exponent) ++ [512]
+  @step_widths [1, 16, 32, 64, 128, 256, 384, 512]
 
   # The widths of the steps on the branch without cache of a merged decoder: the powers of two up
   # to @join_tokens, then the wider steps of @step_widths. That branch always has the causal
   # mask, so a prompt of up to @join_tokens tokens runs in one step at about its own length, and
-  # a longer prompt runs in the parts of the other steps. A step of more tokens costs more to
-  # compile (about 1.7 s for 64 tokens and 2.5 s for 256 on CUDA for Marian), so the widths
-  # between @join_tokens and 512 are not steps.
+  # a longer prompt runs in the parts of the other steps of an idle group.
   @first_widths for(exponent <- 0..trunc(:math.log2(@join_tokens)), do: 2 ** exponent) ++
                   Enum.filter(@step_widths, &(&1 > @join_tokens))
   @seen "transmuter.select.seen"
@@ -2179,7 +2177,7 @@ defmodule Transmuter.Generation do
   # Runs one step of each shape that the steps of a group of `rows` rows can take, so each
   # shape compiles before a request needs it: each capacity of the buffers that capacity/2
   # gives up to the largest, with each width that fits it, and for a merged decoder each first
-  # step of a new group (see first_steps/1).
+  # step of a new group whose prompts have one length (see first_steps/1).
   # It also compiles the writes of the rows of 1 to `rows` requests that join together at each
   # capacity, and a growth, or in :append a compaction, from each capacity to the next. When the
   # rows keep their own inputs, `inputs` are the inputs of one request, which give their types
@@ -2409,8 +2407,10 @@ defmodule Transmuter.Generation do
   # just made, whose rows have no rows of cache: the room that fit_next/2 makes at the admission,
   # which the first step does not move.
   # The server opens a new group when no row runs (see Transmuter.ContinuousBatching), so its
-  # steps on that branch are such first steps. One row stands for the rows of a group, because
-  # the longest prompt decides the width and the capacity.
+  # steps on that branch are such first steps. One row stands for a group whose prompts have
+  # one length. In a group whose prompts have uneven lengths, the shortest prompt decides the
+  # width and the longest prompt decides the capacity, so its first step can take a shape that
+  # is not in this list. That shape compiles on its first use.
   defp first_steps(ctx) do
     start = capacity(ctx, @capacity_margin)
 
@@ -2442,7 +2442,7 @@ defmodule Transmuter.Generation do
   @doc false
   # Compiles the image features of a group of `rows` rows for the type and the width of
   # `features`, the features of one prompt: the slots, a write of the features of each power
-  # of two of rows up to a slot, and the merge of embed/4 at each width of step_width/1. See
+  # of two of rows up to a slot, and the merge of embed/4 at each width of step_width/2. See
   # join_features/3.
   def compile_features(ctx, rows, features) do
     widths = ctx.widths.with_cache ++ if(merged?(ctx), do: ctx.widths.without_cache, else: [])
@@ -3469,13 +3469,13 @@ defmodule Transmuter.Generation do
   # The tokens of each row in the next step, and the tokens of the prompts that are left after
   # it. A row with a new token takes it. A row with a prompt takes a part of it from the front:
   # at most @join_tokens tokens when another row takes a new token, so a long prompt delays the
-  # other rows by steps of that size, and at most the largest step width otherwise. Each row
-  # reads the logits at its own last token (see keep_last_logits/1), so the rows can end their
-  # tokens at different positions, and a prompt of 37 tokens runs in one step with a new token
-  # of each other row. A part is also at most the `room` that the largest capacity has after
-  # the longest row that has not ended, except a part of @join_tokens, which the rows that
-  # admitted the request counted (see rows_needed/3). The shape of such a step is its width
-  # (see step_width/2).
+  # other rows by steps of that size, and otherwise at most the smallest width that holds the
+  # shortest prompt left within the `room` (see part_size/4). Each row reads the logits at its
+  # own last token (see keep_last_logits/1), so the rows can end their tokens at different
+  # positions, and a prompt of 37 tokens runs in one step with a new token of each other row.
+  # The `room` is the rows that the largest capacity has after the longest row that has not
+  # ended. A part of @join_tokens can pass it, because the rows that admitted the request
+  # counted it (see rows_needed/3). The shape of such a step is its width (see step_width/2).
   #
   # With the :ragged path (see prompt_path/1), while a row takes a new token, the first row
   # with a prompt left takes a chunk of it instead, and the other rows with a prompt wait. The
@@ -3492,12 +3492,11 @@ defmodule Transmuter.Generation do
     ragged? = running? and prompt_path(ctx) == :ragged
     chunk_row = ragged? and Enum.find_index(group.left, &(&1 != []))
     chunks = chunk_row && chunk_widths(ctx, Enum.at(lengths, chunk_row))
-    longest = group.left |> Enum.map(&length/1) |> Enum.max()
 
-    size =
-      if chunk_row,
-        do: List.last(chunks),
-        else: part_size(running?, longest, room, widths)
+    shortest =
+      group.left |> Enum.reject(&(&1 == [])) |> Enum.map(&length/1) |> Enum.min(fn -> 0 end)
+
+    size = if chunk_row, do: List.last(chunks), else: part_size(running?, shortest, room, widths)
 
     {parts, left} =
       [group.left, group.new, group.done, Enum.to_list(0..(length(group.left) - 1))]
@@ -3533,12 +3532,17 @@ defmodule Transmuter.Generation do
     end
   end
 
-  # The most tokens of a prompt in the next step, when the longest prompt has `longest` tokens
-  # left, see plan/4.
-  defp part_size(running?, longest, room, widths) do
+  # The most tokens of a prompt in the next step, see plan/4: @join_tokens when another row
+  # takes a new token. Otherwise the smallest width that fits the room and holds the shortest
+  # prompt left, or else the largest width that fits the room, and at least @join_tokens. So
+  # a prompt alone runs in as few steps as possible, and the shortest prompt of an idle group
+  # ends in the first step without a pad to the width of a longer prompt. A part pads to the
+  # next width of 128, 256, 384 and 512, so to less than twice its tokens (see step_width/2).
+  defp part_size(running?, shortest, room, widths) do
     join = min(@join_tokens, List.last(widths))
-    fills = for width <- widths, width <= longest, width <= room, do: width
-    if running?, do: join, else: Enum.max([join | fills])
+    fits = for width <- widths, width <= room, do: width
+    holds = Enum.find(fits, List.last(fits, join), &(&1 >= shortest))
+    if running?, do: join, else: max(join, holds)
   end
 
   # The lengths of the rows that have not ended.
@@ -3561,8 +3565,8 @@ defmodule Transmuter.Generation do
 
   # The width of a step: the smallest width of `widths` (see context/4) that holds its longest
   # part. The shorter parts pad to it, as the parts of the rows of a step pad to the longest
-  # one. So the steps of a group have at most five shapes for each capacity (see
-  # compile_steps/3), whatever the timing of the requests.
+  # one. So the steps of a group have one shape for each width at each capacity (see
+  # compile_steps/4), whatever the timing of the requests.
   defp step_width(parts, widths),
     do: width_for(parts |> Enum.map(&length/1) |> Enum.max(), widths)
 
