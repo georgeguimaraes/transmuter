@@ -1267,6 +1267,11 @@ defmodule Transmuter.Generation do
       |> compile_cross(defn_options)
       |> Map.put(:model, Map.take(ctx.model, [:inputs, :input_types]))
 
+    # The zero cache gave only the shapes of the compile. The BEAM frees its device buffers only
+    # at a garbage collection, so without this release they stay in use: 1.88 GB for 64 rows of
+    # Qwen3-0.6B fp16, which the device memory of a server counts.
+    release(Map.values(state.cache), [])
+
     ctx
     |> Map.put(:grow, GraphBreaks.jit(&grow_rows/2, defn_options))
     |> Map.put(:compact, GraphBreaks.jit(&compact_rows/2, defn_options))
