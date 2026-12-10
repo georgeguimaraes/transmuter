@@ -810,6 +810,7 @@ defmodule Transmuter.Ops.Transformer do
       |> Map.take([:scale, :softcap, :causal])
       |> Map.merge(%{bias: nil, hidden: nil, query_lengths: nil, key_lengths: nil})
       |> Map.merge(Map.new(Enum.zip(attention.masks, masks)))
+      |> Map.delete(:query_lengths)
       |> live_keys(Nx.axis_size(k, 2))
 
     type = Nx.type(q)
@@ -830,7 +831,7 @@ defmodule Transmuter.Ops.Transformer do
           Nx.slice_along_axis(out, 0, Nx.axis_size(v, 3), axis: 3)
 
         _plain ->
-          plain_attention(q, k, v, opts)
+          plain_attention(q, k, v, Map.delete(opts, :key_lengths))
       end
 
     {out, Nx.broadcast(Nx.tensor(0, type: :u8), {0})}
@@ -851,17 +852,13 @@ defmodule Transmuter.Ops.Transformer do
   end
 
   # The key lengths as a mask of hidden keys: every query of a row sees the keys before its
-  # key length. The query lengths are for kernels that take them, and are all S.
-  defp live_keys(opts, t) do
-    key_lengths = opts.key_lengths
-    opts = Map.drop(opts, [:query_lengths, :key_lengths])
+  # key length. The opts keep the key lengths for fused_attention/4. The query lengths are for
+  # kernels that take them, and are all S.
+  defp live_keys(opts = %{key_lengths: nil}, _t), do: opts
 
-    if key_lengths do
-      last = key_lengths |> Nx.reshape({:auto, 1, 1, 1}) |> Nx.subtract(1)
-      %{opts | hidden: any_hidden([opts.hidden, causal_hidden(1, t, last)])}
-    else
-      opts
-    end
+  defp live_keys(opts, t) do
+    last = opts.key_lengths |> Nx.reshape({:auto, 1, 1, 1}) |> Nx.subtract(1)
+    %{opts | hidden: any_hidden([opts.hidden, causal_hidden(1, t, last)])}
   end
 
   defp rank4(mask),
@@ -986,20 +983,41 @@ defmodule Transmuter.Ops.Transformer do
   # all hidden gives NaN. The mask stops at half the smallest finite value, which still gives
   # a hidden key no weight, and a row whose keys are all hidden gets the uniform softmax of
   # the graph.
+  #
+  # The keys at or after the key length of a row get -inf in place of that value. The vector
+  # kernels of MLX, which run the steps of at most 8 query rows, do not read a key with -inf,
+  # but they read and compute a key with a finite value. So a decode step reads the live keys
+  # of each row and not the whole buffers. From 1024 keys on an M2 Pro, MLX runs the two-pass
+  # vector kernel, which reads the keys and values before it checks the mask, so there the -inf skips
+  # only the computation. A row without live keys keeps the finite value on all keys, so it
+  # gets the uniform softmax and no NaN.
   defp fused_attention(q, k, v, opts) do
     {s, t} = {Nx.axis_size(q, 2), Nx.axis_size(k, 2)}
     type = Nx.type(q)
     {bias, hidden} = masks(opts, s, t)
     lowest = lowest(type)
     bias = bias && bias |> Nx.as_type(type) |> Nx.max(lowest)
-    shape = broadcast_shape([{1, 1, 1, t} | for(m <- [bias, hidden], m, do: Nx.shape(m))])
+
+    dead = opts.key_lengths && dead_keys(opts.key_lengths, t)
+    shape = broadcast_shape([{1, 1, 1, t} | for(m <- [bias, hidden, dead], m, do: Nx.shape(m))])
 
     mask =
       if hidden,
         do: Nx.select(Nx.broadcast(hidden, shape), lowest, bias || 0),
         else: Nx.broadcast(bias, shape)
 
+    mask =
+      if dead,
+        do: Nx.select(Nx.broadcast(dead, shape), Nx.Constants.neg_infinity(type), mask),
+        else: mask
+
     EMLX.Fast.scaled_dot_product_attention(q, k, v, opts.scale, mask)
+  end
+
+  # The keys at or after the key length of each row that has live keys.
+  defp dead_keys(lengths, t) do
+    lengths = Nx.reshape(lengths, {:auto, 1, 1, 1})
+    Nx.greater_equal(key_positions(t), Nx.select(Nx.greater(lengths, 0), lengths, t))
   end
 
   # The scores after each stage, in the order of ONNX Runtime: 0 after the matmul, 1 after

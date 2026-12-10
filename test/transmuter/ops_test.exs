@@ -669,6 +669,34 @@ defmodule Transmuter.OpsTest do
     end
   end
 
+  # On EMLX, the keys after the key length of a row get -inf, which the vector kernels of MLX
+  # (1 query row) and the full kernel (16 query rows) skip. A row without live keys keeps the
+  # finite mask value on all keys, so it gets the uniform softmax of the Nx core and no NaN.
+  test "the key lengths of the attention core hide the keys after them" do
+    key = Nx.Random.key(3)
+    lengths = Nx.tensor([0, 5, 24], type: :s32)
+
+    for s <- [1, 16] do
+      {q, key} = Nx.Random.normal(key, shape: {3, 4, s, 64})
+      {k, key} = Nx.Random.normal(key, shape: {3, 2, 24, 64})
+      {v, _key} = Nx.Random.normal(key, shape: {3, 2, 24, 64})
+      opts = %{scale: 0.1, softcap: 0.0, bias: nil, hidden: nil, causal: false}
+
+      hidden =
+        Nx.greater_equal(Nx.iota({1, 1, 1, 24}, axis: 3), Nx.reshape(lengths, {3, 1, 1, 1}))
+
+      expected = Transformer.attend_rows(q, k, v, %{opts | hidden: hidden}, 2 ** 40)
+      [q, k, v, lengths] = Enum.map([q, k, v, lengths], &Nx.backend_transfer(&1, @backend))
+
+      got =
+        q
+        |> Transformer.attend(k, v, Map.put(opts, :lengths, lengths))
+        |> Nx.backend_transfer(Nx.BinaryBackend)
+
+      assert Nx.to_number(Nx.all_close(got, expected, atol: 1.0e-4)) == 1, "#{s} query rows"
+    end
+  end
+
   # The scores of all rows fit in the budget, also with a zero size, so there are no chunks
   # and no division. Otherwise the rows split into the fewest chunks whose scores fit, with
   # the same number of rows in each chunk, and at least one row.
