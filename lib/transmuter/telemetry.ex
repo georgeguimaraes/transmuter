@@ -79,9 +79,9 @@ defmodule Transmuter.Telemetry do
       * Metadata: `%{server: term, slots: integer, prefix_slots: integer, decode_steps: integer}`
 
     * `[:transmuter, :continuous_batching, :init, :stop]` - the server is ready, or the worker failed.
-      * Metadata: the start metadata with `%{capacity: integer, live_bytes: integer, limit_bytes: integer | nil}`
+      * Metadata: the start metadata with `%{capacity: integer, growth_limit: integer | nil, live_bytes: integer, limit_bytes: integer | nil}`
 
-  `:capacity` is the largest number of rows of the KV cache of a row (see "Device memory" in `Transmuter.ContinuousBatching`). `:live_bytes` is the device memory in use before the server took the capacity, and `:limit_bytes` the limit of the allocator, `nil` when the backend gives none.
+  `:capacity` is the largest number of rows of the KV cache of a row (see "Device memory" in `Transmuter.ContinuousBatching`). Above `:growth_limit` rows, the buffers grow to `:capacity` at once, and `nil` means no limit. `:live_bytes` is the device memory in use before the server took the capacity, and `:limit_bytes` the limit of the allocator, `nil` when the backend gives none.
 
     * `[:transmuter, :continuous_batching, :compile_steps, :start]` and `:stop` - with `compile_steps: true`, the server compiles each step shape before it starts (see "Compiles" in `Transmuter.ContinuousBatching`). The duration is the cost of this compile at the start.
       * Metadata: `%{server: term, slots: integer, capacity: integer}`

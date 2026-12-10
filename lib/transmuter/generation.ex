@@ -248,6 +248,7 @@ defmodule Transmuter.Generation do
       buffers: buffers(model),
       min_capacity: min_capacity(model),
       max_capacity: model[:max_capacity],
+      growth_limit: nil,
       widths: widths(model),
       given: given,
       one_length: model[:one_length],
@@ -3605,7 +3606,8 @@ defmodule Transmuter.Generation do
     do: if(@position_offset in model.inputs, do: @merged_min_capacity, else: @min_capacity)
 
   # The smallest capacity, or above it a multiple of the step of @capacity_step, at most the
-  # largest capacity of the decoder (see MergedDecoder).
+  # largest capacity of the decoder (see MergedDecoder). A capacity above ctx.growth_limit is
+  # the largest capacity (see growth_limit/4).
   defp capacity(ctx, rows) do
     capacity =
       if rows <= ctx.min_capacity do
@@ -3616,7 +3618,8 @@ defmodule Transmuter.Generation do
         div(rows + step - 1, step) * step
       end
 
-    min(capacity, ctx.max_capacity || capacity)
+    capacity = min(capacity, ctx.max_capacity || capacity)
+    if capacity > (ctx.growth_limit || capacity), do: ctx.max_capacity, else: capacity
   end
 
   defp initial_state(ctx, batch_size, capacity) do
@@ -4070,14 +4073,37 @@ defmodule Transmuter.Generation do
     end
   end
 
+  @doc false
+  # The largest capacity below ctx.max_capacity whose buffers for `rows` rows fit with the
+  # buffers at ctx.max_capacity in 95% of `limit` bytes, with `live` bytes in use, or 0 when no
+  # capacity fits. Without a limit, nil. A growth moves the buffers one at a time and frees each
+  # old buffer after its copy (see resize_buffers/4). Whether the allocator of the device gives
+  # the room of the smaller old buffers to the larger new ones depends on the order of its
+  # earlier allocations, so a growth can need the room of the buffers at both capacities. On an
+  # RTX 3060, a growth from 1024 to 1280 rows of new zero buffers of 40 rows of Qwen3-0.6B fp16
+  # fitted in less than the room of both, but a server of 56 rows at a :capacity of 1280 rows
+  # ran out of memory on a new buffer of 140 MiB in its growth from 1024 to 1280 rows under
+  # load, with 7.8 GB of buffers in use and 11.29 GB of :device_memory. So the buffers grow by
+  # the steps of capacity/2 up to this capacity, and above it to the largest capacity at once.
+  def growth_limit(_ctx, _rows, _live, nil), do: nil
+
+  def growth_limit(ctx, rows, live, limit) do
+    ctx = %{ctx | growth_limit: nil}
+    largest = ctx.max_capacity
+    buffers = &(rows * position_bytes(ctx) * &1)
+
+    ctx
+    |> capacities(largest - 1)
+    |> Enum.filter(&(live + buffers.(&1) + buffers.(largest) <= 0.95 * limit))
+    |> List.last(0)
+  end
+
   # The peak of device memory of a group of `rows` rows at `capacity`, with `live` bytes in
   # use: the larger of a step at the capacity, with the temporary of the widest step, and a
-  # growth into it from the capacity before. A growth moves the buffers one at a time and frees
-  # each old buffer after its copy (see resize_buffers/4), but the allocator of the device does
-  # not give the room of a smaller old buffer to a larger new one. So a growth needs the room of
-  # the buffers at both capacities. On an RTX 3060, 16 rows of Qwen3-0.6B fp16 with 11.29 GB
-  # of :device_memory ran out of memory on one new buffer of 128 MiB in a growth from 3584 to
-  # 4096 rows, while the live buffers held 8.5 GB and the device was full.
+  # growth into it from the capacity before it, which holds the buffers at both capacities (see
+  # growth_limit/4). Above the growth limit, the capacity before it is the growth limit. On an
+  # RTX 3060, 16 rows of Qwen3-0.6B fp16 with 11.29 GB of :device_memory ran out of memory on
+  # one new buffer of 128 MiB in a growth from 3584 to 4096 rows.
   defp peak(ctx, rows, live, capacity) do
     {position, cache_heads} = position_sizes(ctx)
 

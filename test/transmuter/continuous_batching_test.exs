@@ -648,8 +648,11 @@ defmodule Transmuter.ContinuousBatchingTest do
     assert capacity.(server) == 4096
     stop_supervised!(ContinuousBatching)
 
+    # No growth to 512 rows fits a :device_memory of 1 byte, so the buffers start at 512 rows.
     server = start_supervised!({ContinuousBatching, [device_memory: 1, capacity: 512] ++ spec})
     assert capacity.(server) == 512
+    {_result, steps} = step_events(server, fn -> ContinuousBatching.run(server, @fox) end)
+    assert Enum.all?(steps, &(&1.capacity == 512))
   end
 
   # A server with compile_steps runs one step of each shape before it starts. Then a stream

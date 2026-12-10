@@ -3469,6 +3469,7 @@ defmodule Transmuter.GenerationCapacityTest do
   @ctx %{
     min_capacity: 256,
     max_capacity: 4096,
+    growth_limit: nil,
     cache: @names,
     buffers: @names,
     query_heads: 8,
@@ -3489,6 +3490,18 @@ defmodule Transmuter.GenerationCapacityTest do
     assert Generation.largest_capacity(@ctx, 8, @live, growth / 0.95 - 1) == 1792
     assert Generation.largest_capacity(@ctx, 8, @live, 1.0e12) == 4096
     assert Generation.largest_capacity(@ctx, 8, @live, nil) == 4096
+  end
+
+  # The growth limit is the largest capacity whose buffers fit with the buffers at the largest
+  # capacity, 0 when none fits, and nil without a limit.
+  test "the growth limit is the largest capacity that a growth to the largest one fits" do
+    ctx = %{@ctx | max_capacity: 2048}
+    limit = (@live + 917_536 * (512 + 2048)) / 0.95
+    assert Generation.growth_limit(ctx, 8, @live, limit) == 512
+    assert Generation.growth_limit(ctx, 8, @live, limit - 1) == 448
+    assert Generation.growth_limit(ctx, 8, @live, 1.0e12) == 1792
+    assert Generation.growth_limit(ctx, 8, @live, (@live + 917_536 * 2048) / 0.95) == 0
+    assert Generation.growth_limit(ctx, 8, @live, nil) == nil
   end
 
   # The step decides when its temporaries are large: a wide matmul, or the f32 copy of a bf16
