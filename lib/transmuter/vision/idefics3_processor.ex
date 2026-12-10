@@ -107,7 +107,7 @@ defmodule Transmuter.Vision.Idefics3Processor do
   def encode(_processor, encode, %{"pixel_values" => pixels}, _prompts, _backend) do
     {batch, tiles, channels, height, width} = Nx.shape(pixels)
     pixels = Nx.reshape(pixels, {batch * tiles, 1, channels, height, width})
-    zeros = :binary.copy(<<0>>, div(Nx.byte_size(pixels), batch * tiles))
+    zeros = <<0::size(div(Nx.byte_size(pixels), batch * tiles))-unit(8)>>
     mask = mask(height, width)
 
     features =

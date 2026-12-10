@@ -744,11 +744,11 @@ defmodule Transmuter.Featurizer do
     {_kind, bits} = type = Nx.type(image)
     row = div(columns * channels * bits, 8)
     binary = Nx.to_binary(image)
-    zeros = :binary.copy(<<0>>, div((width - columns) * channels * bits, 8))
+    zeros = <<0::size(div((width - columns) * channels * bits, 8))-unit(8)>>
 
     padded = [
       for(r <- 0..(rows - 1), do: [binary_part(binary, r * row, row), zeros]),
-      :binary.copy(<<0>>, div((height - rows) * width * channels * bits, 8))
+      <<0::size(div((height - rows) * width * channels * bits, 8))-unit(8)>>
     ]
 
     padded

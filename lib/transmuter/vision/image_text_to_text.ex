@@ -373,7 +373,7 @@ defmodule Transmuter.Vision.ImageTextToText do
     [_rows | axes] = Tuple.to_list(Nx.shape(first))
     {_kind, bits} = type = Nx.type(first)
     count = Enum.sum_by(tensors, &Nx.axis_size(&1, 0))
-    zeros = :binary.copy(<<0>>, div((rows - count) * Enum.product(axes) * bits, 8))
+    zeros = <<0::size(div((rows - count) * Enum.product(axes) * bits, 8))-unit(8)>>
 
     [Enum.map(tensors, &Nx.to_binary/1), zeros]
     |> IO.iodata_to_binary()
@@ -441,7 +441,7 @@ defmodule Transmuter.Vision.ImageTextToText do
 
           bytes =
             binary_part(binary, start * row, count * row) <>
-              :binary.copy(<<0>>, (size - count) * row)
+              <<0::size((size - count) * row)-unit(8)>>
 
           rows =
             bytes
