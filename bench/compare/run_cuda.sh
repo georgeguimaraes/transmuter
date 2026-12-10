@@ -28,7 +28,16 @@
 # on this GPU, so its run is: SLOTS=28 run_cuda.sh tm-main tm-main-28.
 #
 # The results are in OUT/<label>/<rate>.json (the --save-result --save-detailed file of
-# `vllm bench serve`), with the logs of the server and of the job.
+# `vllm bench serve`), with the logs of the server and of the job. To make results/cuda_rtx3060.json:
+#   python3 bench/compare/summarize.py $OUT bench/compare/engines.json bench/compare/results/cuda_rtx3060.json
+#
+# The runs of results/cuda_rtx3060.json:
+#   SLOTS=28 run_cuda.sh tm-main tm-main-28
+#   run_cuda.sh tm-paged tm-paged-64
+#   run_cuda.sh vllm vllm
+#   run_cuda.sh mistralrs mistralrs
+#   CONCURRENCY=16 RATES="4 inf" run_cuda.sh <engine> <engine>-c16   (tm-main-c16, tm-paged-c16, vllm-c16, mistralrs-c16)
+#   SLOTS=64 CAPACITY=none run_cuda.sh tm-main tm-main-64-default
 set -u
 TM_MAIN=${TM_MAIN:-$HOME/wt/bench-compare}
 TM_PAGED=${TM_PAGED:-$HOME/wt/bench-compare-paged}
@@ -67,7 +76,7 @@ case $engine in
     export XLA_FLAGS="--xla_gpu_enable_triton_gemm=false --xla_backend_extra_options=-nvptx-prec-divf32=2 ${EXTRA_XLA_FLAGS:-}"
     export PORT MODEL=Qwen/Qwen3-0.6B VARIANT=fp16 SLOTS=${SLOTS:-$CONCURRENCY} MAX_NEW=256 IGNORE_EOS=1
     export DECODE_STEPS=8 DEVICE_MEMORY=11291066368 MALLOC_ARENA_MAX=${MALLOC_ARENA_MAX:-2}
-    [ "${CAPACITY:-1280}" != none ] && export CAPACITY=${CAPACITY:-1280}
+    if [ "${CAPACITY:-1280}" = none ]; then unset CAPACITY; else export CAPACITY=${CAPACITY:-1280}; fi
     if [ $engine = tm-paged ]; then
       tree=$TM_PAGED KV_CACHE=paged
       export KV_CACHE XLA_ARCHIVE_PATH=$HOME/.cache/xla/0.11.0/build/xla_extension-0.11.0-x86_64-linux-gnu-cuda12.tar.gz

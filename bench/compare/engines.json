@@ -1,0 +1,142 @@
+{
+  "tm-main-28": {
+    "engine": "Transmuter ContinuousBatching, contiguous KV cache",
+    "commit": "bench-compare 84f38fe (base origin/main fd53a68)",
+    "versions": "Elixir 1.18.3, OTP 27.3, Nx 1.1.0, EXLA 1.1.0, xla 0.11.0 (precompiled archive of hex), Bandit 1.15.0",
+    "model": "onnx-community/Qwen3-0.6B-ONNX, variant fp16 (ONNX graph)",
+    "server": "mix run bench/compare/openai_server.exs",
+    "settings": "SLOTS=28 CAPACITY=1280 DECODE_STEPS=8 DEVICE_MEMORY=11291066368 IGNORE_EOS=1 (min_new_tokens: 256) MAX_NEW=256 compile_steps: true, prefix_cache: 0",
+    "flags": "NVIDIA_TF32_OVERRIDE=0 XLA_FLAGS='--xla_gpu_enable_triton_gemm=false --xla_backend_extra_options=-nvptx-prec-divf32=2' MALLOC_ARENA_MAX=2 ELIXIR_ERL_OPTIONS='+sssdcpu 2048'",
+    "max_running_sequences": 28,
+    "note": "64 slots at a capacity of 1280 rows do not fit: the server refused to start (estimate 19993657344 bytes, budget 10726513050 bytes). 28 slots is the largest count that started.",
+    "rates": [
+      "4",
+      "8",
+      "16",
+      "inf"
+    ]
+  },
+  "tm-paged-64": {
+    "engine": "Transmuter ContinuousBatching, kv_cache: :paged (cuDNN paged attention for decode)",
+    "commit": "origin/paged-kv ab52a6d (PR #13) with mix.exs, mix.lock and bench/compare of bench-compare 84f38fe",
+    "versions": "Elixir 1.18.3, OTP 27.3, Nx 1.1.0, EXLA 1.1.0, xla 0.11.0 built locally (~/.cache/xla/0.11.0/build, 2026-12-03), Bandit 1.15.0",
+    "model": "onnx-community/Qwen3-0.6B-ONNX, variant fp16 (ONNX graph)",
+    "server": "mix run bench/compare/openai_server.exs",
+    "settings": "SLOTS=64 KV_CACHE=paged CAPACITY=1280 DECODE_STEPS=8 DEVICE_MEMORY=11291066368 IGNORE_EOS=1 (min_new_tokens: 256) MAX_NEW=256 compile_steps: true, prefix_cache: 0 (no shared blocks)",
+    "flags": "NVIDIA_TF32_OVERRIDE=0 XLA_FLAGS='--xla_gpu_enable_triton_gemm=false --xla_backend_extra_options=-nvptx-prec-divf32=2' MALLOC_ARENA_MAX=2 ELIXIR_ERL_OPTIONS='+sssdcpu 2048' XLA_ARCHIVE_PATH=~/.cache/xla/0.11.0/build/xla_extension-0.11.0-x86_64-linux-gnu-cuda12.tar.gz",
+    "max_running_sequences": 64,
+    "rates": [
+      "4",
+      "8",
+      "16",
+      "inf"
+    ]
+  },
+  "vllm": {
+    "engine": "vLLM V1 engine",
+    "commit": "vllm 0.34.0 wheel (PyPI)",
+    "versions": "vllm 0.34.0, torch 2.14.0+cu130, FlashAttention 2 backend, CUDA graphs (PIECEWISE and FULL) and torch.compile on",
+    "model": "Qwen/Qwen3-0.6B (safetensors, bf16 weights loaded as float16)",
+    "server": "vllm serve Qwen/Qwen3-0.6B --dtype float16 --max-model-len 1280 --max-num-seqs 64 --gpu-memory-utilization 0.85 --no-enable-prefix-caching",
+    "settings": "the other options at their defaults",
+    "flags": "none",
+    "max_running_sequences": 64,
+    "rates": [
+      "4",
+      "8",
+      "16",
+      "inf"
+    ]
+  },
+  "mistralrs": {
+    "engine": "mistral.rs",
+    "commit": "mistral.rs 0.9.5 (465191d), with a local patch that removes unused FlashInfer decode instantiations (head_dim 64, 256, 512 and other dtypes) so that cicc fits in 9 GB",
+    "versions": "mistral.rs 0.9.5 built with CUDA 12.9 and --features cuda (no flash-attn feature), PagedAttention with FlashInfer decode, CUDA graphs for decode",
+    "model": "Qwen/Qwen3-0.6B (safetensors, loaded as f16)",
+    "server": "mistralrs serve -m <Qwen3-0.6B snapshot> --dtype f16 --max-seqs 64 --kv-cache 3GiB --prefix-cache-n 0 --no-ui",
+    "settings": "--kv-cache 3GiB (28032 tokens of KV cache): with the automatic size, every request got HTTP 503 (memory pressure). No --max-model-len: the Qwen3 loader of 0.9.5 refuses it. Other options at their defaults.",
+    "flags": "none",
+    "max_running_sequences": 64,
+    "rates": [
+      "4",
+      "8",
+      "16",
+      "inf"
+    ],
+    "note": "8 of 512 requests count 249 to 257 output tokens (one counts 8), but each got 256 stream chunks. The counts of mistral.rs come from a re-tokenization of the streamed text by the load generator, so its output tok/s is about 0.2% too low."
+  },
+  "tm-main-c16": {
+    "engine": "Transmuter ContinuousBatching, contiguous KV cache",
+    "commit": "bench-compare 84f38fe (base origin/main fd53a68)",
+    "versions": "Elixir 1.18.3, OTP 27.3, Nx 1.1.0, EXLA 1.1.0, xla 0.11.0 (precompiled archive of hex), Bandit 1.15.0",
+    "model": "onnx-community/Qwen3-0.6B-ONNX, variant fp16 (ONNX graph)",
+    "server": "mix run bench/compare/openai_server.exs",
+    "settings": "SLOTS=16 CAPACITY=1280 DECODE_STEPS=8 DEVICE_MEMORY=11291066368 IGNORE_EOS=1 (min_new_tokens: 256) MAX_NEW=256 compile_steps: true, prefix_cache: 0",
+    "flags": "NVIDIA_TF32_OVERRIDE=0 XLA_FLAGS='--xla_gpu_enable_triton_gemm=false --xla_backend_extra_options=-nvptx-prec-divf32=2' MALLOC_ARENA_MAX=2 ELIXIR_ERL_OPTIONS='+sssdcpu 2048'",
+    "max_running_sequences": 16,
+    "rates": [
+      "4",
+      "inf"
+    ]
+  },
+  "tm-paged-c16": {
+    "engine": "Transmuter ContinuousBatching, kv_cache: :paged (cuDNN paged attention for decode)",
+    "commit": "origin/paged-kv ab52a6d (PR #13) with mix.exs, mix.lock and bench/compare of bench-compare 84f38fe",
+    "versions": "Elixir 1.18.3, OTP 27.3, Nx 1.1.0, EXLA 1.1.0, xla 0.11.0 built locally (~/.cache/xla/0.11.0/build, 2026-12-03), Bandit 1.15.0",
+    "model": "onnx-community/Qwen3-0.6B-ONNX, variant fp16 (ONNX graph)",
+    "server": "mix run bench/compare/openai_server.exs",
+    "settings": "SLOTS=16 KV_CACHE=paged CAPACITY=1280 DECODE_STEPS=8 DEVICE_MEMORY=11291066368 IGNORE_EOS=1 (min_new_tokens: 256) MAX_NEW=256 compile_steps: true, prefix_cache: 0 (no shared blocks)",
+    "flags": "NVIDIA_TF32_OVERRIDE=0 XLA_FLAGS='--xla_gpu_enable_triton_gemm=false --xla_backend_extra_options=-nvptx-prec-divf32=2' MALLOC_ARENA_MAX=2 ELIXIR_ERL_OPTIONS='+sssdcpu 2048' XLA_ARCHIVE_PATH=~/.cache/xla/0.11.0/build/xla_extension-0.11.0-x86_64-linux-gnu-cuda12.tar.gz",
+    "max_running_sequences": 16,
+    "rates": [
+      "4",
+      "inf"
+    ]
+  },
+  "vllm-c16": {
+    "engine": "vLLM V1 engine",
+    "commit": "vllm 0.34.0 wheel (PyPI)",
+    "versions": "vllm 0.34.0, torch 2.14.0+cu130, FlashAttention 2 backend, CUDA graphs (PIECEWISE and FULL) and torch.compile on",
+    "model": "Qwen/Qwen3-0.6B (safetensors, bf16 weights loaded as float16)",
+    "server": "vllm serve Qwen/Qwen3-0.6B --dtype float16 --max-model-len 1280 --max-num-seqs 16 --gpu-memory-utilization 0.85 --no-enable-prefix-caching",
+    "settings": "the other options at their defaults",
+    "flags": "none",
+    "max_running_sequences": 16,
+    "rates": [
+      "4",
+      "inf"
+    ]
+  },
+  "mistralrs-c16": {
+    "engine": "mistral.rs",
+    "commit": "mistral.rs 0.9.5 (465191d), with a local patch that removes unused FlashInfer decode instantiations (head_dim 64, 256, 512 and other dtypes) so that cicc fits in 9 GB",
+    "versions": "mistral.rs 0.9.5 built with CUDA 12.9 and --features cuda (no flash-attn feature), PagedAttention with FlashInfer decode, CUDA graphs for decode",
+    "model": "Qwen/Qwen3-0.6B (safetensors, loaded as f16)",
+    "server": "mistralrs serve -m <Qwen3-0.6B snapshot> --dtype f16 --max-seqs 16 --kv-cache 3GiB --prefix-cache-n 0 --no-ui",
+    "settings": "--kv-cache 3GiB (28032 tokens of KV cache): with the automatic size, every request got HTTP 503 (memory pressure). No --max-model-len: the Qwen3 loader of 0.9.5 refuses it. Other options at their defaults.",
+    "flags": "none",
+    "max_running_sequences": 16,
+    "rates": [
+      "4",
+      "inf"
+    ],
+    "note": "8 of 512 requests count 249 to 257 output tokens (one counts 8), but each got 256 stream chunks. The counts of mistral.rs come from a re-tokenization of the streamed text by the load generator, so its output tok/s is about 0.2% too low."
+  },
+  "tm-main-64-default": {
+    "engine": "Transmuter ContinuousBatching, contiguous KV cache",
+    "commit": "bench-compare 84f38fe (base origin/main fd53a68)",
+    "versions": "Elixir 1.18.3, OTP 27.3, Nx 1.1.0, EXLA 1.1.0, xla 0.11.0 (precompiled archive of hex), Bandit 1.15.0",
+    "model": "onnx-community/Qwen3-0.6B-ONNX, variant fp16 (ONNX graph)",
+    "server": "mix run bench/compare/openai_server.exs",
+    "settings": "SLOTS=64 CAPACITY unset (the server takes the largest capacity that fits) DECODE_STEPS=8 DEVICE_MEMORY=11291066368 IGNORE_EOS=1 (min_new_tokens: 256) MAX_NEW=256 compile_steps: true, prefix_cache: 0",
+    "flags": "NVIDIA_TF32_OVERRIDE=0 XLA_FLAGS='--xla_gpu_enable_triton_gemm=false --xla_backend_extra_options=-nvptx-prec-divf32=2' MALLOC_ARENA_MAX=2 ELIXIR_ERL_OPTIONS='+sssdcpu 2048'",
+    "max_running_sequences": 64,
+    "note": "The server takes a capacity of 512 rows for 64 slots. The 182 requests whose prompt and 256 new tokens need more than 512 rows get HTTP 400 (ArgumentError of the server), so the 330 served requests have the short prompts, and the output tok/s is not comparable with the other runs. The warm-up round (prompts of 512 tokens) failed completely for the same reason.",
+    "rates": [
+      "4",
+      "8",
+      "16",
+      "inf"
+    ]
+  }
+}
