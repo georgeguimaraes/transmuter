@@ -16,6 +16,23 @@
       "inf"
     ]
   },
+  "tm-main-64": {
+    "engine": "Transmuter ContinuousBatching, contiguous KV cache",
+    "commit": "bench-compare 84f38fe (base origin/main fd53a68)",
+    "versions": "Elixir 1.18.3, OTP 27.3, Nx 1.1.0, EXLA 1.1.0, xla 0.11.0 (precompiled archive of hex), Bandit 1.15.0",
+    "model": "onnx-community/Qwen3-0.6B-ONNX, variant fp16 (ONNX graph)",
+    "server": "mix run bench/compare/openai_server.exs",
+    "settings": "SLOTS=64 CAPACITY=1280 DECODE_STEPS=8 DEVICE_MEMORY=11291066368 IGNORE_EOS=1 (min_new_tokens: 256) MAX_NEW=256 compile_steps: true, prefix_cache: 0",
+    "flags": "NVIDIA_TF32_OVERRIDE=0 XLA_FLAGS='--xla_gpu_enable_triton_gemm=false --xla_backend_extra_options=-nvptx-prec-divf32=2' MALLOC_ARENA_MAX=2 ELIXIR_ERL_OPTIONS='+sssdcpu 2048'",
+    "max_running_sequences": 64,
+    "note": "Failed at the start: a capacity of 1280 rows with 64 slots needs about 19993657344 bytes of device memory, and the budget is 10726513050 bytes (95% of DEVICE_MEMORY).",
+    "rates": [
+      "4",
+      "8",
+      "16",
+      "inf"
+    ]
+  },
   "tm-paged-64": {
     "engine": "Transmuter ContinuousBatching, kv_cache: :paged (cuDNN paged attention for decode)",
     "commit": "origin/paged-kv ab52a6d (PR #13) with mix.exs, mix.lock and bench/compare of bench-compare 84f38fe",
@@ -64,6 +81,57 @@
       "inf"
     ],
     "note": "8 of 512 requests count 249 to 257 output tokens (one counts 8), but each got 256 stream chunks. The counts of mistral.rs come from a re-tokenization of the streamed text by the load generator, so its output tok/s is about 0.2% too low."
+  },
+  "fail1_mistralrs_max_model_len": {
+    "engine": "mistral.rs",
+    "commit": "mistral.rs 0.9.5 (465191d), with a local patch that removes unused FlashInfer decode instantiations (head_dim 64, 256, 512 and other dtypes) so that cicc fits in 9 GB",
+    "versions": "mistral.rs 0.9.5 built with CUDA 12.9 and --features cuda (no flash-attn feature), PagedAttention with FlashInfer decode, CUDA graphs for decode",
+    "model": "Qwen/Qwen3-0.6B (safetensors, loaded as f16)",
+    "server": "mistralrs serve -m <Qwen3-0.6B snapshot> --dtype f16 --max-seqs 64 --max-model-len 1280 --prefix-cache-n 0 --no-ui",
+    "settings": "--max-model-len 1280, automatic KV cache size",
+    "flags": "none",
+    "max_running_sequences": 64,
+    "rates": [
+      "4",
+      "8",
+      "16",
+      "inf"
+    ],
+    "note": "Failed at the start: 'max_model_len=1280 is not supported by this model loader'."
+  },
+  "fail2_mistralrs_auto_kv": {
+    "engine": "mistral.rs",
+    "commit": "mistral.rs 0.9.5 (465191d), with a local patch that removes unused FlashInfer decode instantiations (head_dim 64, 256, 512 and other dtypes) so that cicc fits in 9 GB",
+    "versions": "mistral.rs 0.9.5 built with CUDA 12.9 and --features cuda (no flash-attn feature), PagedAttention with FlashInfer decode, CUDA graphs for decode",
+    "model": "Qwen/Qwen3-0.6B (safetensors, loaded as f16)",
+    "server": "mistralrs serve -m <Qwen3-0.6B snapshot> --dtype f16 --max-seqs 64 --prefix-cache-n 0 --no-ui",
+    "settings": "automatic KV cache size (3563 MiB, 32544 tokens), no --max-model-len",
+    "flags": "none",
+    "max_running_sequences": 64,
+    "rates": [
+      "4",
+      "8",
+      "16",
+      "inf"
+    ],
+    "note": "Every request got HTTP 503 'The service is temporarily unavailable': the server logged 'Memory pressure prevented forward admission requiring 6257639424 bytes of transient workspace'."
+  },
+  "mistralrs-32": {
+    "engine": "mistral.rs",
+    "commit": "mistral.rs 0.9.5 (465191d), with a local patch that removes unused FlashInfer decode instantiations (head_dim 64, 256, 512 and other dtypes) so that cicc fits in 9 GB",
+    "versions": "mistral.rs 0.9.5 built with CUDA 12.9 and --features cuda (no flash-attn feature), PagedAttention with FlashInfer decode, CUDA graphs for decode",
+    "model": "Qwen/Qwen3-0.6B (safetensors, loaded as f16)",
+    "server": "mistralrs serve -m <Qwen3-0.6B snapshot> --dtype f16 --max-seqs 32 --kv-cache 3GiB --prefix-cache-n 0 --no-ui",
+    "settings": "--kv-cache 3GiB (28032 tokens of KV cache): with the automatic size, every request got HTTP 503 (memory pressure). No --max-model-len: the Qwen3 loader of 0.9.5 refuses it. Other options at their defaults.",
+    "flags": "none",
+    "max_running_sequences": 32,
+    "rates": [
+      "4",
+      "8",
+      "16",
+      "inf"
+    ],
+    "note": "At most 32 running sequences, with 64 requests in flight from the client. 32 is about the 28032 tokens of the 3 GiB KV cache divided by the p90 prompt (627 tokens) plus 256 output tokens, chosen before the run."
   },
   "tm-main-c16": {
     "engine": "Transmuter ContinuousBatching, contiguous KV cache",

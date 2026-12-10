@@ -106,13 +106,17 @@ defmodule Bench.Router do
 
   defp parse(request) do
     prompt = with [one] <- request["prompt"], do: one
-    max_tokens = request["max_tokens"] || Application.get_env(:bench, :max_new)
+
+    max_tokens = request["max_tokens"]
+
+    max_tokens =
+      if max_tokens in [nil, :null], do: Application.get_env(:bench, :max_new), else: max_tokens
 
     cond do
       not is_binary(prompt) ->
         {:error, "prompt must be a string or a list of one string"}
 
-      request["temperature"] not in [nil, 0, +0.0] ->
+      request["temperature"] not in [nil, :null, 0, +0.0] ->
         {:error, "the server is greedy: temperature must be 0"}
 
       request["ignore_eos"] == true != Application.get_env(:bench, :ignore_eos) ->

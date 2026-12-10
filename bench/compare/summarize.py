@@ -23,7 +23,7 @@ records = []
 def job_failure(label):
     path = os.path.join(out, label, "job.log")
     text = open(path).read() if os.path.exists(path) else ""
-    lines = [l for l in text.splitlines() if re.search(r"FAILED|DIED|Error|error|JOB_EXIT", l)]
+    lines = [l.strip() for l in text.splitlines() if re.search(r"SERVER_FAILED|SERVER_DIED|^\s*\*\* \(|^Error|JOB_EXIT", l)]
     return " | ".join(lines[-6:])[:2000]
 
 
@@ -41,7 +41,7 @@ for label, meta in engines.items():
         causes = collections.Counter(e.strip().splitlines()[-1][:300] for e in errors)
         completed = r["completed"]
         record.update(
-            status="ok" if completed == r["num_prompts"] else "partial",
+            status="ok" if completed == r["num_prompts"] else "partial" if completed else "failed",
             num_prompts=r["num_prompts"],
             completed=completed,
             failed=r.get("failed", r["num_prompts"] - completed),
@@ -67,7 +67,8 @@ print("| Engine | Rate (req/s) | Served / failed | Output tok/s | Req/s | TTFT p
 print("|---|---|---|---|---|---|---|---|")
 for r in records:
     if r["status"] == "failed":
-        print(f"| {r['label']} | {r['request_rate']} | job failed | | | | | |")
+        served = f"{r['completed']} / {r['failed']}" if "completed" in r else "job failed"
+        print(f"| {r['label']} | {r['request_rate']} | {served} | | | | | |")
         continue
     g = lambda m, p: r.get(f"{p}_{m}_ms", r.get(f"median_{m}_ms") if p == "p50" else None)
     print(

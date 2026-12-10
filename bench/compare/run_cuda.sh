@@ -6,7 +6,7 @@
 # Workload, the same for each engine: ShareGPT (ShareGPT_V3_unfiltered_cleaned_split.json),
 # --seed 0, 512 prompts as raw text (no chat template), 256 output tokens with ignore_eos,
 # temperature 0, at most CONCURRENCY (default 64) requests in flight, at the request rates RATES (default 4 8 16 inf).
-# Each engine: Qwen3-0.6B fp16, at most CONCURRENCY running sequences, a limit of 1280 tokens for each
+# Each engine: Qwen3-0.6B fp16, at most SLOTS running sequences, a limit of 1280 tokens for each
 # sequence (prompt and output), no prefix cache. The Qwen3 loader of mistral.rs 0.9.5 refuses
 # --max-model-len, so mistral.rs runs without that limit. With its automatic KV cache size on this
 # GPU, mistral.rs refuses each request ("Memory pressure prevented forward admission", HTTP 503),
@@ -19,7 +19,7 @@
 # Usage: run_cuda.sh <engine> [label]
 #   engine: tm-main (TM_MAIN tree), tm-paged (TM_PAGED tree, kv_cache: :paged), vllm, mistralrs
 #   label: the name of the run in OUT (default: the engine)
-#   environment: RATES, CONCURRENCY, SLOTS (Transmuter, default CONCURRENCY), CAPACITY (Transmuter, default 1280,
+#   environment: RATES, CONCURRENCY, SLOTS (the most running sequences of each engine, default CONCURRENCY), CAPACITY (Transmuter, default 1280,
 #   "none" to let the server choose), EXTRA_XLA_FLAGS, MALLOC_ARENA_MAX (Transmuter, default 2,
 #   see "Host memory on CUDA" in guides/backends_and_performance.md), JOB_SECS (default 3600)
 #
@@ -38,6 +38,17 @@
 #   run_cuda.sh mistralrs mistralrs
 #   CONCURRENCY=16 RATES="4 inf" run_cuda.sh <engine> <engine>-c16   (tm-main-c16, tm-paged-c16, vllm-c16, mistralrs-c16)
 #   SLOTS=64 CAPACITY=none run_cuda.sh tm-main tm-main-64-default
+#   SLOTS=64 run_cuda.sh tm-main tm-main-64   (fails at the start: 64 slots of 1280 rows do not fit)
+#   SLOTS=32 run_cuda.sh mistralrs mistralrs-32
+#
+# The two Transmuter trees (no git checkout on the GPU machine):
+#   TM_MAIN: a copy of this branch, with deps and _build copied from a main tree that was compiled
+#     with the precompiled xla 0.11.0 archive, then mix deps.get and mix compile (MIX_ENV=dev).
+#   TM_PAGED: git archive origin/paged-kv (ab52a6d), with mix.exs (plus the bandit dependency),
+#     mix.lock and bench/compare of this branch, deps and _build copied from a paged-kv tree, then
+#     mix deps.get and mix compile with XLA_ARCHIVE_PATH set to the locally built xla 0.11.0 archive.
+# vLLM runs from the uv cache: uv run --offline --with vllm==0.34.0. mistral.rs is a release build
+# of 0.9.5 (cargo build --release -p mistralrs-cli --features cuda) at MRS_BIN.
 set -u
 TM_MAIN=${TM_MAIN:-$HOME/wt/bench-compare}
 TM_PAGED=${TM_PAGED:-$HOME/wt/bench-compare-paged}
@@ -47,6 +58,7 @@ MRS_BIN=${MRS_BIN:-$HOME/wt/candle-bench/mistralrs/target/release/mistralrs}
 MRS_SNAPSHOT=${MRS_SNAPSHOT:-$HOME/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B/snapshots/c1899de289a04d12100db370d81485cdf75e47ca}
 RATES=${RATES:-4 8 16 inf}
 CONCURRENCY=${CONCURRENCY:-64}
+SLOTS=${SLOTS:-$CONCURRENCY}
 MAX_LEN=1280
 PORT=8041
 VLLM=(uv run --offline --managed-python --python 3.12 --with vllm==0.34.0 --with aiohttp)
@@ -74,7 +86,7 @@ case $engine in
     tree=$TM_MAIN
     export XLA_TARGET=cuda12 MIX_ENV=dev NVIDIA_TF32_OVERRIDE=0 ELIXIR_ERL_OPTIONS="+sssdcpu 2048"
     export XLA_FLAGS="--xla_gpu_enable_triton_gemm=false --xla_backend_extra_options=-nvptx-prec-divf32=2 ${EXTRA_XLA_FLAGS:-}"
-    export PORT MODEL=Qwen/Qwen3-0.6B VARIANT=fp16 SLOTS=${SLOTS:-$CONCURRENCY} MAX_NEW=256 IGNORE_EOS=1
+    export PORT MODEL=Qwen/Qwen3-0.6B VARIANT=fp16 SLOTS MAX_NEW=256 IGNORE_EOS=1
     export DECODE_STEPS=8 DEVICE_MEMORY=11291066368 MALLOC_ARENA_MAX=${MALLOC_ARENA_MAX:-2}
     if [ "${CAPACITY:-1280}" = none ]; then unset CAPACITY; else export CAPACITY=${CAPACITY:-1280}; fi
     if [ $engine = tm-paged ]; then
@@ -89,10 +101,10 @@ case $engine in
   vllm)
     cd $OUT
     setsid "${VLLM[@]}" vllm serve Qwen/Qwen3-0.6B --port $PORT --dtype float16 --max-model-len $MAX_LEN \
-      --max-num-seqs $CONCURRENCY --gpu-memory-utilization 0.85 --no-enable-prefix-caching > $dir/server.log 2>&1 &
+      --max-num-seqs $SLOTS --gpu-memory-utilization 0.85 --no-enable-prefix-caching > $dir/server.log 2>&1 &
     ready_secs=900 ;;
   mistralrs)
-    setsid $MRS_BIN serve -p $PORT -m $MRS_SNAPSHOT --dtype f16 --max-seqs $CONCURRENCY --kv-cache 3GiB \
+    setsid $MRS_BIN serve -p $PORT -m $MRS_SNAPSHOT --dtype f16 --max-seqs $SLOTS --kv-cache 3GiB \
       --prefix-cache-n 0 --no-ui > $dir/server.log 2>&1 &
     ready_secs=900 ;;
 esac
