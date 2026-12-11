@@ -1,0 +1,11 @@
+LOAD 936.7 ms, COMPILE call 503.4 ms, variant q4f16, prompt 134 tokens, decode_steps 8, mode in_place
+WARMUP: prompt_tokens=134 new_tokens=256 ttft_ms=151.6 decode_tok_s=70.4 total_ms=3775.9
+FIRST20_IDS: [14374, 576, 50769, 8445, 323, 11445, 28580, 389, 4505, 27133, 220, 16, 19, 20, 15, 323, 220, 16, 21, 20]
+FIRST20_TEXT: "### The Printing Press and Its Impact on Europe Between 1450 and 165"
+TEXT: "### The Printing Press and Its Impact on Europe Between 1450 and 1650\n\nThe invention of the printing press by Johannes Gutenberg in the 14th century marked a revolutionary shift in the way knowledge was transmitted across Europe. This invention, which allowed for the mass production of books, not on"
+RUN 1: prompt_tokens=134 new_tokens=256 ttft_ms=87.0 decode_tok_s=122.6 total_ms=2167.8
+RUN 2: prompt_tokens=134 new_tokens=256 ttft_ms=80.7 decode_tok_s=124.3 total_ms=2131.7
+RUN 3: prompt_tokens=134 new_tokens=256 ttft_ms=80.4 decode_tok_s=123.9 total_ms=2139.1
+NOCALLBACK 1: new_tokens=256 total_ms=2136.4
+NOCALLBACK 2: new_tokens=256 total_ms=2130.9
+NOCALLBACK 3: new_tokens=256 total_ms=2146.0

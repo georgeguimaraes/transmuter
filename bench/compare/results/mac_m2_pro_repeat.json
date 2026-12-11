@@ -8,11 +8,11 @@
   },
   "mlx_linked_by_emlx": "0.32.4",
   "machine": {
-    "date": "2026-12-09T22:47:31Z",
+    "date": "2026-12-11T04:59:33Z",
     "chip": "Apple M2 Pro",
     "memory_gb": "16",
     "macos": "27.2.1 (26B131)",
-    "transmuter_commit": "fd53a68e24227fe7c32fb6c10251d93367c2a65d",
+    "transmuter_commit": "a06ac9ada7bd8c2cf6d4f22adf3d22cfabe6e32f",
     "elixir": "1.20.5",
     "otp": "29",
     "nx": "1.1.0",
@@ -36,43 +36,43 @@
       ],
       "measured_runs": 3,
       "ttft_ms": {
-        "median": 81.7,
-        "min": 80.5,
-        "max": 84.5,
+        "median": 77.1,
+        "min": 75.9,
+        "max": 79.7,
         "values": [
-          84.5,
-          81.7,
-          80.5
+          79.7,
+          75.9,
+          77.1
         ]
       },
       "decode_tok_s": {
-        "median": 75.1,
-        "min": 74.9,
-        "max": 75.7,
+        "median": 71.1,
+        "min": 71.0,
+        "max": 71.6,
         "values": [
-          75.7,
-          74.9,
-          75.1
+          71.1,
+          71.0,
+          71.6
         ]
       },
       "total_ms": {
-        "median": 3474.8,
-        "min": 3453.6,
-        "max": 3484.6,
+        "median": 3666.9,
+        "min": 3639.6,
+        "max": 3667.6,
         "values": [
-          3453.6,
-          3484.6,
-          3474.8
+          3666.9,
+          3667.6,
+          3639.6
         ]
       },
       "warmup": {
         "prompt_tokens": 134.0,
         "new_tokens": 256.0,
-        "ttft_ms": 158.0,
-        "decode_tok_s": 73.2,
-        "total_ms": 3642.4
+        "ttft_ms": 149.3,
+        "decode_tok_s": 68.8,
+        "total_ms": 3856.8
       },
-      "load": "LOAD 1018.5 ms, COMPILE call 43.0 ms, variant fp16, prompt 134 tokens, decode_steps 1, mode in_place",
+      "load": "LOAD 1045.0 ms, COMPILE call 46.8 ms, variant fp16, prompt 134 tokens, decode_steps 1, mode in_place",
       "FIRST20_IDS": [
         14374,
         576,
@@ -97,11 +97,639 @@
       ],
       "FIRST20_TEXT": "\"### The Printing Press and the Transformation of Europe Between 1450 and 165\"",
       "nocallback_total_ms": [
-        3463.3,
-        3499.7,
-        3581.6
+        3673.1,
+        3655.8,
+        3655.6
       ],
-      "uptime_before": "19:47  up 2 days, 10:50, 3 users, load averages: 2.71 3.14 3.32"
+      "uptime_before": " 1:59  up 3 days, 17:02, 3 users, load averages: 4.80 3.53 3.14"
+    },
+    {
+      "id": "transmuter_fp16_k8",
+      "engine": "Transmuter (EMLX GPU)",
+      "mode": "Generation API, decode_steps 8",
+      "format": "ONNX fp16 (onnx-community model_fp16.onnx), f16 compute",
+      "valid": true,
+      "problems": [],
+      "prompt_tokens": 134,
+      "new_tokens": [
+        256
+      ],
+      "measured_runs": 3,
+      "ttft_ms": {
+        "median": 75.1,
+        "min": 72.7,
+        "max": 81.1,
+        "values": [
+          81.1,
+          72.7,
+          75.1
+        ]
+      },
+      "decode_tok_s": {
+        "median": 78.6,
+        "min": 78.4,
+        "max": 78.8,
+        "values": [
+          78.8,
+          78.4,
+          78.6
+        ]
+      },
+      "total_ms": {
+        "median": 3317.6,
+        "min": 3315.6,
+        "max": 3324.4,
+        "values": [
+          3315.6,
+          3324.4,
+          3317.6
+        ]
+      },
+      "warmup": {
+        "prompt_tokens": 134.0,
+        "new_tokens": 256.0,
+        "ttft_ms": 136.0,
+        "decode_tok_s": 59.8,
+        "total_ms": 4397.1
+      },
+      "load": "LOAD 1019.6 ms, COMPILE call 504.8 ms, variant fp16, prompt 134 tokens, decode_steps 8, mode in_place",
+      "FIRST20_IDS": [
+        14374,
+        576,
+        50769,
+        8445,
+        323,
+        279,
+        53652,
+        315,
+        4505,
+        27133,
+        220,
+        16,
+        19,
+        20,
+        15,
+        323,
+        220,
+        16,
+        21,
+        20
+      ],
+      "FIRST20_TEXT": "\"### The Printing Press and the Transformation of Europe Between 1450 and 165\"",
+      "nocallback_total_ms": [
+        3314.1,
+        3334.2,
+        3299.5
+      ],
+      "uptime_before": " 2:00  up 3 days, 17:03, 3 users, load averages: 4.68 3.62 3.19"
+    },
+    {
+      "id": "transmuter_q4f16_k1",
+      "engine": "Transmuter (EMLX GPU)",
+      "mode": "Generation API, decode_steps 1",
+      "format": "ONNX q4f16 (onnx-community model_q4f16.onnx): 196 MatMulNBits 4-bit, block 32, f16 scales, kept packed for mx::quantized_matmul, embeddings and tied lm_head in f16, f16 activations",
+      "valid": true,
+      "problems": [],
+      "prompt_tokens": 134,
+      "new_tokens": [
+        256
+      ],
+      "measured_runs": 3,
+      "ttft_ms": {
+        "median": 84.6,
+        "min": 79.5,
+        "max": 86.7,
+        "values": [
+          86.7,
+          79.5,
+          84.6
+        ]
+      },
+      "decode_tok_s": {
+        "median": 105.5,
+        "min": 104.5,
+        "max": 105.8,
+        "values": [
+          104.5,
+          105.5,
+          105.8
+        ]
+      },
+      "total_ms": {
+        "median": 2497.3,
+        "min": 2494.3,
+        "max": 2527.7,
+        "values": [
+          2527.7,
+          2497.3,
+          2494.3
+        ]
+      },
+      "warmup": {
+        "prompt_tokens": 134.0,
+        "new_tokens": 256.0,
+        "ttft_ms": 163.8,
+        "decode_tok_s": 98.9,
+        "total_ms": 2742.5
+      },
+      "load": "LOAD 898.7 ms, COMPILE call 44.7 ms, variant q4f16, prompt 134 tokens, decode_steps 1, mode in_place",
+      "FIRST20_IDS": [
+        14374,
+        576,
+        50769,
+        8445,
+        323,
+        11445,
+        28580,
+        389,
+        4505,
+        27133,
+        220,
+        16,
+        19,
+        20,
+        15,
+        323,
+        220,
+        16,
+        21,
+        20
+      ],
+      "FIRST20_TEXT": "\"### The Printing Press and Its Impact on Europe Between 1450 and 165\"",
+      "nocallback_total_ms": [
+        2492.7,
+        2496.8,
+        2486.6
+      ],
+      "uptime_before": " 2:00  up 3 days, 17:03, 3 users, load averages: 3.88 3.52 3.16"
+    },
+    {
+      "id": "transmuter_q4f16_k8",
+      "engine": "Transmuter (EMLX GPU)",
+      "mode": "Generation API, decode_steps 8",
+      "format": "ONNX q4f16 (onnx-community model_q4f16.onnx): 196 MatMulNBits 4-bit, block 32, f16 scales, kept packed for mx::quantized_matmul, embeddings and tied lm_head in f16, f16 activations",
+      "valid": true,
+      "problems": [],
+      "prompt_tokens": 134,
+      "new_tokens": [
+        256
+      ],
+      "measured_runs": 3,
+      "ttft_ms": {
+        "median": 80.7,
+        "min": 80.4,
+        "max": 87.0,
+        "values": [
+          87.0,
+          80.7,
+          80.4
+        ]
+      },
+      "decode_tok_s": {
+        "median": 123.9,
+        "min": 122.6,
+        "max": 124.3,
+        "values": [
+          122.6,
+          124.3,
+          123.9
+        ]
+      },
+      "total_ms": {
+        "median": 2139.1,
+        "min": 2131.7,
+        "max": 2167.8,
+        "values": [
+          2167.8,
+          2131.7,
+          2139.1
+        ]
+      },
+      "warmup": {
+        "prompt_tokens": 134.0,
+        "new_tokens": 256.0,
+        "ttft_ms": 151.6,
+        "decode_tok_s": 70.4,
+        "total_ms": 3775.9
+      },
+      "load": "LOAD 936.7 ms, COMPILE call 503.4 ms, variant q4f16, prompt 134 tokens, decode_steps 8, mode in_place",
+      "FIRST20_IDS": [
+        14374,
+        576,
+        50769,
+        8445,
+        323,
+        11445,
+        28580,
+        389,
+        4505,
+        27133,
+        220,
+        16,
+        19,
+        20,
+        15,
+        323,
+        220,
+        16,
+        21,
+        20
+      ],
+      "FIRST20_TEXT": "\"### The Printing Press and Its Impact on Europe Between 1450 and 165\"",
+      "nocallback_total_ms": [
+        2136.4,
+        2130.9,
+        2146.0
+      ],
+      "uptime_before": " 2:00  up 3 days, 17:04, 3 users, load averages: 4.16 3.63 3.21"
+    },
+    {
+      "id": "transmuter_q4_k1",
+      "engine": "Transmuter (EMLX GPU)",
+      "mode": "Generation API, decode_steps 1",
+      "format": "ONNX q4 (onnx-community model_q4.onnx): 196 MatMulNBits 4-bit, block 32, f32 scales, kept packed for mx::quantized_matmul, embeddings and tied lm_head in f32, f32 activations",
+      "valid": true,
+      "problems": [],
+      "prompt_tokens": 134,
+      "new_tokens": [
+        256
+      ],
+      "measured_runs": 3,
+      "ttft_ms": {
+        "median": 103.7,
+        "min": 103.0,
+        "max": 104.5,
+        "values": [
+          103.7,
+          103.0,
+          104.5
+        ]
+      },
+      "decode_tok_s": {
+        "median": 90.3,
+        "min": 90.1,
+        "max": 90.5,
+        "values": [
+          90.1,
+          90.5,
+          90.3
+        ]
+      },
+      "total_ms": {
+        "median": 2927.5,
+        "min": 2920.0,
+        "max": 2933.8,
+        "values": [
+          2933.8,
+          2920.0,
+          2927.5
+        ]
+      },
+      "warmup": {
+        "prompt_tokens": 134.0,
+        "new_tokens": 256.0,
+        "ttft_ms": 180.1,
+        "decode_tok_s": 86.9,
+        "total_ms": 3113.2
+      },
+      "load": "LOAD 1114.3 ms, COMPILE call 44.4 ms, variant q4, prompt 134 tokens, decode_steps 1, mode in_place",
+      "FIRST20_IDS": [
+        14374,
+        576,
+        50769,
+        8445,
+        323,
+        11445,
+        28580,
+        389,
+        4505,
+        27133,
+        220,
+        16,
+        19,
+        20,
+        15,
+        323,
+        220,
+        16,
+        21,
+        20
+      ],
+      "FIRST20_TEXT": "\"### The Printing Press and Its Impact on Europe Between 1450 and 165\"",
+      "nocallback_total_ms": [
+        2921.8,
+        2892.0,
+        2912.8
+      ],
+      "uptime_before": " 2:01  up 3 days, 17:04, 3 users, load averages: 4.22 3.67 3.23"
+    },
+    {
+      "id": "transmuter_q4_k8",
+      "engine": "Transmuter (EMLX GPU)",
+      "mode": "Generation API, decode_steps 8",
+      "format": "ONNX q4 (onnx-community model_q4.onnx): 196 MatMulNBits 4-bit, block 32, f32 scales, kept packed for mx::quantized_matmul, embeddings and tied lm_head in f32, f32 activations",
+      "valid": true,
+      "problems": [],
+      "prompt_tokens": 134,
+      "new_tokens": [
+        256
+      ],
+      "measured_runs": 3,
+      "ttft_ms": {
+        "median": 102.7,
+        "min": 100.0,
+        "max": 104.8,
+        "values": [
+          104.8,
+          100.0,
+          102.7
+        ]
+      },
+      "decode_tok_s": {
+        "median": 105.5,
+        "min": 105.5,
+        "max": 105.7,
+        "values": [
+          105.5,
+          105.5,
+          105.7
+        ]
+      },
+      "total_ms": {
+        "median": 2516.4,
+        "min": 2514.8,
+        "max": 2521.4,
+        "values": [
+          2521.4,
+          2516.4,
+          2514.8
+        ]
+      },
+      "warmup": {
+        "prompt_tokens": 134.0,
+        "new_tokens": 256.0,
+        "ttft_ms": 175.6,
+        "decode_tok_s": 64.2,
+        "total_ms": 4145.4
+      },
+      "load": "LOAD 988.4 ms, COMPILE call 505.4 ms, variant q4, prompt 134 tokens, decode_steps 8, mode in_place",
+      "FIRST20_IDS": [
+        14374,
+        576,
+        50769,
+        8445,
+        323,
+        11445,
+        28580,
+        389,
+        4505,
+        27133,
+        220,
+        16,
+        19,
+        20,
+        15,
+        323,
+        220,
+        16,
+        21,
+        20
+      ],
+      "FIRST20_TEXT": "\"### The Printing Press and Its Impact on Europe Between 1450 and 165\"",
+      "nocallback_total_ms": [
+        2518.7,
+        2507.5,
+        2532.6
+      ],
+      "uptime_before": " 2:01  up 3 days, 17:04, 3 users, load averages: 4.27 3.73 3.27"
+    },
+    {
+      "id": "candle_f16",
+      "engine": "candle (Metal)",
+      "mode": "examples/qwen",
+      "format": "safetensors Qwen/Qwen3-0.6B (stored bf16), loaded as f16",
+      "valid": true,
+      "problems": [],
+      "prompt_tokens": 134,
+      "new_tokens": [
+        256
+      ],
+      "measured_runs": 3,
+      "ttft_ms": {
+        "median": 75.2,
+        "min": 73.6,
+        "max": 78.7,
+        "values": [
+          73.6,
+          78.7,
+          75.2
+        ]
+      },
+      "decode_tok_s": {
+        "median": 89.1,
+        "min": 81.9,
+        "max": 89.5,
+        "values": [
+          89.5,
+          89.1,
+          81.9
+        ]
+      },
+      "total_ms": {
+        "median": 2940.3,
+        "min": 2922.3,
+        "max": 3190.5,
+        "values": [
+          2922.3,
+          2940.3,
+          3190.5
+        ]
+      },
+      "warmup": {
+        "prompt_tokens": 134.0,
+        "new_tokens": 256.0,
+        "ttft_ms": 116.0,
+        "prefill_tok_s": 1154.9,
+        "decode_tok_s": 88.5,
+        "total_ms": 2996.5
+      },
+      "load": "loaded the model in 1.729845667s",
+      "FIRST20_IDS": [
+        14374,
+        576,
+        50769,
+        8445,
+        323,
+        279,
+        53652,
+        315,
+        4505,
+        27133,
+        220,
+        16,
+        19,
+        20,
+        15,
+        323,
+        220,
+        16,
+        21,
+        20
+      ],
+      "FIRST20_TEXT": "'### The Printing Press and the Transformation of Europe Between 1450 and 165'",
+      "uptime_before": " 2:01  up 3 days, 17:05, 3 users, load averages: 3.57 3.60 3.23"
+    },
+    {
+      "id": "candle_gguf_Q4_K_M",
+      "engine": "candle (Metal)",
+      "mode": "examples/quantized-qwen3, f32 activations",
+      "format": "GGUF Q4_K_M (unsloth/Qwen3-0.6B-GGUF): 168 Q4_K and 29 Q6_K tensors, token_embd Q6_K (tied lm_head), weights stay quantized",
+      "valid": true,
+      "problems": [],
+      "prompt_tokens": 134,
+      "new_tokens": [
+        256
+      ],
+      "measured_runs": 3,
+      "ttft_ms": {
+        "median": 84.2,
+        "min": 78.2,
+        "max": 85.8,
+        "values": [
+          78.2,
+          84.2,
+          85.8
+        ]
+      },
+      "decode_tok_s": {
+        "median": 113.6,
+        "min": 110.7,
+        "max": 113.8,
+        "values": [
+          113.6,
+          110.7,
+          113.8
+        ]
+      },
+      "total_ms": {
+        "median": 2327.0,
+        "min": 2323.2,
+        "max": 2388.0,
+        "values": [
+          2323.2,
+          2388.0,
+          2327.0
+        ]
+      },
+      "warmup": {
+        "prompt_tokens": 134.0,
+        "new_tokens": 256.0,
+        "ttft_ms": 111.0,
+        "prefill_tok_s": 1207.4,
+        "decode_tok_s": 115.7,
+        "total_ms": 2314.6
+      },
+      "load": "loaded 310 tensors (390.75MB) in 0.42s",
+      "FIRST20_IDS": [
+        14374,
+        576,
+        50769,
+        8445,
+        323,
+        279,
+        35027,
+        315,
+        279,
+        18265,
+        4337,
+        271,
+        785,
+        18484,
+        3493,
+        11,
+        35492,
+        553,
+        54105,
+        51586
+      ],
+      "FIRST20_TEXT": "'### The Printing Press and the Birth of the Modern World\\n\\nThe printing press, invented by Johannes Gutenberg'",
+      "uptime_before": " 2:02  up 3 days, 17:05, 3 users, load averages: 3.36 3.55 3.22"
+    },
+    {
+      "id": "candle_gguf_Q8_0",
+      "engine": "candle (Metal)",
+      "mode": "examples/quantized-qwen3, f32 activations",
+      "format": "GGUF Q8_0 (unsloth/Qwen3-0.6B-GGUF): 197 Q8_0 tensors, token_embd Q8_0 (tied lm_head), weights stay quantized",
+      "valid": true,
+      "problems": [],
+      "prompt_tokens": 134,
+      "new_tokens": [
+        256
+      ],
+      "measured_runs": 3,
+      "ttft_ms": {
+        "median": 74.6,
+        "min": 70.6,
+        "max": 75.1,
+        "values": [
+          70.6,
+          75.1,
+          74.6
+        ]
+      },
+      "decode_tok_s": {
+        "median": 107.2,
+        "min": 103.0,
+        "max": 110.3,
+        "values": [
+          107.2,
+          103.0,
+          110.3
+        ]
+      },
+      "total_ms": {
+        "median": 2449.9,
+        "min": 2385.5,
+        "max": 2550.1,
+        "values": [
+          2449.9,
+          2550.1,
+          2385.5
+        ]
+      },
+      "warmup": {
+        "prompt_tokens": 134.0,
+        "new_tokens": 256.0,
+        "ttft_ms": 97.9,
+        "prefill_tok_s": 1368.3,
+        "decode_tok_s": 111.8,
+        "total_ms": 2379.2
+      },
+      "load": "loaded 310 tensors (633.50MB) in 0.41s",
+      "FIRST20_IDS": [
+        14374,
+        576,
+        50769,
+        8445,
+        323,
+        279,
+        53652,
+        315,
+        4505,
+        27133,
+        220,
+        16,
+        19,
+        20,
+        15,
+        323,
+        220,
+        16,
+        21,
+        20
+      ],
+      "FIRST20_TEXT": "'### The Printing Press and the Transformation of Europe Between 1450 and 165'",
+      "uptime_before": " 2:02  up 3 days, 17:05, 3 users, load averages: 3.48 3.57 3.23"
     },
     {
       "id": "mistralrs_f16",
@@ -116,46 +744,154 @@
       ],
       "measured_runs": 3,
       "ttft_ms": {
-        "median": 62.7,
-        "min": 60.4,
-        "max": 63.3,
+        "median": 66.1,
+        "min": 63.3,
+        "max": 70.5,
         "values": [
-          62.7,
+          70.5,
           63.3,
-          60.4
+          66.1
         ]
       },
       "decode_tok_s": {
-        "median": 96.9,
-        "min": 95.9,
-        "max": 100.6,
+        "median": 87.6,
+        "min": 82.3,
+        "max": 94.8,
         "values": [
-          96.9,
-          95.9,
-          100.6
+          94.8,
+          87.6,
+          82.3
         ]
       },
       "total_ms": {
-        "median": 2693.0,
-        "min": 2594.9,
-        "max": 2723.5,
+        "median": 2975.1,
+        "min": 2761.3,
+        "max": 3163.5,
         "values": [
-          2693.0,
-          2723.5,
-          2594.9
+          2761.3,
+          2975.1,
+          3163.5
         ]
       },
       "warmup": {
         "prompt_tokens": 134.0,
         "new_tokens": 256.0,
         "chunks": 256.0,
-        "ttft_ms": 63.2,
-        "decode_tok_s": 95.6,
-        "total_ms": 2729.5
+        "ttft_ms": 67.0,
+        "decode_tok_s": 86.2,
+        "total_ms": 3026.6
       },
-      "load": "SERVER_READY after 4.9 s (load, not in the runs)",
+      "load": "SERVER_READY after 2.7 s (load, not in the runs)",
       "FIRST20_TEXT": "'### The Printing Press and the Transformation of Europe Between 1450 and 165'",
-      "uptime_before": "19:47  up 2 days, 10:51, 3 users, load averages: 2.29 3.00 3.26"
+      "uptime_before": " 2:02  up 3 days, 17:05, 3 users, load averages: 3.33 3.53 3.22"
+    },
+    {
+      "id": "mistralrs_gguf_Q4_K_M",
+      "engine": "mistral.rs (Metal)",
+      "mode": "HTTP server, streaming, paged attention (default), bf16 activations (default)",
+      "format": "GGUF Q4_K_M (unsloth/Qwen3-0.6B-GGUF): 168 Q4_K and 29 Q6_K tensors, token_embd Q6_K (tied lm_head), weights stay quantized",
+      "valid": true,
+      "problems": [],
+      "prompt_tokens": 134,
+      "new_tokens": [
+        256
+      ],
+      "measured_runs": 3,
+      "ttft_ms": {
+        "median": 68.3,
+        "min": 65.1,
+        "max": 68.5,
+        "values": [
+          68.3,
+          65.1,
+          68.5
+        ]
+      },
+      "decode_tok_s": {
+        "median": 119.9,
+        "min": 118.3,
+        "max": 120.4,
+        "values": [
+          118.3,
+          119.9,
+          120.4
+        ]
+      },
+      "total_ms": {
+        "median": 2191.5,
+        "min": 2187.3,
+        "max": 2223.9,
+        "values": [
+          2223.9,
+          2191.5,
+          2187.3
+        ]
+      },
+      "warmup": {
+        "prompt_tokens": 134.0,
+        "new_tokens": 256.0,
+        "chunks": 256.0,
+        "ttft_ms": 69.3,
+        "decode_tok_s": 120.8,
+        "total_ms": 2180.7
+      },
+      "load": "SERVER_READY after 2.3 s (load, not in the runs)",
+      "FIRST20_TEXT": "'### The Printing Press and the Birth of the Modern World\\n\\nThe printing press, invented by Johannes Gutenberg'",
+      "uptime_before": " 2:02  up 3 days, 17:06, 3 users, load averages: 3.22 3.49 3.21"
+    },
+    {
+      "id": "mistralrs_gguf_Q8_0",
+      "engine": "mistral.rs (Metal)",
+      "mode": "HTTP server, streaming, paged attention (default), bf16 activations (default)",
+      "format": "GGUF Q8_0 (unsloth/Qwen3-0.6B-GGUF): 197 Q8_0 tensors, token_embd Q8_0 (tied lm_head), weights stay quantized",
+      "valid": true,
+      "problems": [],
+      "prompt_tokens": 134,
+      "new_tokens": [
+        256
+      ],
+      "measured_runs": 3,
+      "ttft_ms": {
+        "median": 64.8,
+        "min": 64.8,
+        "max": 69.2,
+        "values": [
+          64.8,
+          64.8,
+          69.2
+        ]
+      },
+      "decode_tok_s": {
+        "median": 69.5,
+        "min": 64.3,
+        "max": 81.6,
+        "values": [
+          69.5,
+          81.6,
+          64.3
+        ]
+      },
+      "total_ms": {
+        "median": 3732.2,
+        "min": 3191.7,
+        "max": 4034.7,
+        "values": [
+          3732.2,
+          3191.7,
+          4034.7
+        ]
+      },
+      "warmup": {
+        "prompt_tokens": 134.0,
+        "new_tokens": 256.0,
+        "chunks": 256.0,
+        "ttft_ms": 68.6,
+        "decode_tok_s": 73.7,
+        "total_ms": 3530.7
+      },
+      "load": "SERVER_READY after 2.9 s (load, not in the runs)",
+      "FIRST20_TEXT": "'### The Printing Press and the Transformation of Europe Between 1450 and 165'",
+      "uptime_before": " 2:02  up 3 days, 17:06, 3 users, load averages: 3.16 3.47 3.21"
     }
   ]
 }

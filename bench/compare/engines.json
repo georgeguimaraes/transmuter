@@ -1,14 +1,14 @@
 {
-  "tm-main-28": {
+  "tm-main-56": {
     "engine": "Transmuter ContinuousBatching, contiguous KV cache",
-    "commit": "bench-compare 84f38fe (base origin/main fd53a68)",
+    "commit": "bench-page a06ac9a (base origin/main 1c471e9)",
     "versions": "Elixir 1.18.3, OTP 27.3, Nx 1.1.0, EXLA 1.1.0, xla 0.11.0 (precompiled archive of hex), Bandit 1.15.0",
     "model": "onnx-community/Qwen3-0.6B-ONNX, variant fp16 (ONNX graph)",
     "server": "mix run bench/compare/openai_server.exs",
-    "settings": "SLOTS=28 CAPACITY=1280 DECODE_STEPS=8 DEVICE_MEMORY=11291066368 IGNORE_EOS=1 (min_new_tokens: 256) MAX_NEW=256 compile_steps: true, prefix_cache: 0",
+    "settings": "SLOTS=56 CAPACITY=1280 DECODE_STEPS=8 DEVICE_MEMORY=11291066368 IGNORE_EOS=1 (min_new_tokens: 256) MAX_NEW=256 compile_steps: true, prefix_cache: 0",
     "flags": "NVIDIA_TF32_OVERRIDE=0 XLA_FLAGS='--xla_gpu_enable_triton_gemm=false --xla_backend_extra_options=-nvptx-prec-divf32=2' MALLOC_ARENA_MAX=2 ELIXIR_ERL_OPTIONS='+sssdcpu 2048'",
-    "max_running_sequences": 28,
-    "note": "64 slots at a capacity of 1280 rows do not fit: the server refused to start (estimate 19993657344 bytes, budget 10726513050 bytes). 28 slots is the largest count that started.",
+    "max_running_sequences": 56,
+    "note": "56 slots is the largest count that starts with a capacity of 1280 rows. Above its growth limit, the server keeps the buffers at 1280 rows (see \"Device memory\" in Transmuter.ContinuousBatching), and the growth limit for 56 slots is 0 rows. EXLA runs the attention of the f16 cache as the cuDNN flash attention with the key length of each row.",
     "rates": [
       "4",
       "8",
@@ -16,20 +16,17 @@
       "inf"
     ]
   },
-  "tm-main-64": {
+  "tm-main-60": {
     "engine": "Transmuter ContinuousBatching, contiguous KV cache",
-    "commit": "bench-compare 84f38fe (base origin/main fd53a68)",
+    "commit": "bench-page a06ac9a (base origin/main 1c471e9)",
     "versions": "Elixir 1.18.3, OTP 27.3, Nx 1.1.0, EXLA 1.1.0, xla 0.11.0 (precompiled archive of hex), Bandit 1.15.0",
     "model": "onnx-community/Qwen3-0.6B-ONNX, variant fp16 (ONNX graph)",
     "server": "mix run bench/compare/openai_server.exs",
-    "settings": "SLOTS=64 CAPACITY=1280 DECODE_STEPS=8 DEVICE_MEMORY=11291066368 IGNORE_EOS=1 (min_new_tokens: 256) MAX_NEW=256 compile_steps: true, prefix_cache: 0",
+    "settings": "SLOTS=60 CAPACITY=1280 DECODE_STEPS=8 DEVICE_MEMORY=11291066368 IGNORE_EOS=1 (min_new_tokens: 256) MAX_NEW=256 compile_steps: true, prefix_cache: 0",
     "flags": "NVIDIA_TF32_OVERRIDE=0 XLA_FLAGS='--xla_gpu_enable_triton_gemm=false --xla_backend_extra_options=-nvptx-prec-divf32=2' MALLOC_ARENA_MAX=2 ELIXIR_ERL_OPTIONS='+sssdcpu 2048'",
-    "max_running_sequences": 64,
-    "note": "Failed at the start: a capacity of 1280 rows with 64 slots needs about 19993657344 bytes of device memory, and the budget is 10726513050 bytes (95% of DEVICE_MEMORY).",
+    "max_running_sequences": 60,
+    "note": "Failed at the start: the device ran out of memory in a step of compile_steps, and the server raised: a capacity of 1280 rows with 60 slots needs about 11168559104 bytes of device memory with the 1202585600 bytes in use, and the budget is 10726513050 bytes (95% of DEVICE_MEMORY). 56 slots is the largest count that started.",
     "rates": [
-      "4",
-      "8",
-      "16",
       "inf"
     ]
   },
@@ -135,7 +132,7 @@
   },
   "tm-main-c16": {
     "engine": "Transmuter ContinuousBatching, contiguous KV cache",
-    "commit": "bench-compare 84f38fe (base origin/main fd53a68)",
+    "commit": "bench-page a06ac9a (base origin/main 1c471e9)",
     "versions": "Elixir 1.18.3, OTP 27.3, Nx 1.1.0, EXLA 1.1.0, xla 0.11.0 (precompiled archive of hex), Bandit 1.15.0",
     "model": "onnx-community/Qwen3-0.6B-ONNX, variant fp16 (ONNX graph)",
     "server": "mix run bench/compare/openai_server.exs",
@@ -145,7 +142,8 @@
     "rates": [
       "4",
       "inf"
-    ]
+    ],
+    "note": "The first run of this configuration (tm-main-c16-first-stalled in the logs) gave 730 tok/s at 4 req/s, because its first 28 requests waited about 60 s: after compile_steps the server used 8.3 GiB of host memory under a limit of 9 GiB, and the VM swapped. These values are from a second run of the same job, which did not stall."
   },
   "tm-paged-c16": {
     "engine": "Transmuter ContinuousBatching, kv_cache: :paged (cuDNN paged attention for decode)",
@@ -192,14 +190,14 @@
   },
   "tm-main-64-default": {
     "engine": "Transmuter ContinuousBatching, contiguous KV cache",
-    "commit": "bench-compare 84f38fe (base origin/main fd53a68)",
+    "commit": "bench-page a06ac9a (base origin/main 1c471e9)",
     "versions": "Elixir 1.18.3, OTP 27.3, Nx 1.1.0, EXLA 1.1.0, xla 0.11.0 (precompiled archive of hex), Bandit 1.15.0",
     "model": "onnx-community/Qwen3-0.6B-ONNX, variant fp16 (ONNX graph)",
     "server": "mix run bench/compare/openai_server.exs",
     "settings": "SLOTS=64 CAPACITY unset (the server takes the largest capacity that fits) DECODE_STEPS=8 DEVICE_MEMORY=11291066368 IGNORE_EOS=1 (min_new_tokens: 256) MAX_NEW=256 compile_steps: true, prefix_cache: 0",
     "flags": "NVIDIA_TF32_OVERRIDE=0 XLA_FLAGS='--xla_gpu_enable_triton_gemm=false --xla_backend_extra_options=-nvptx-prec-divf32=2' MALLOC_ARENA_MAX=2 ELIXIR_ERL_OPTIONS='+sssdcpu 2048'",
     "max_running_sequences": 64,
-    "note": "The server takes a capacity of 512 rows for 64 slots. The 182 requests whose prompt and 256 new tokens need more than 512 rows get HTTP 400 (ArgumentError of the server), so the 330 served requests have the short prompts, and the output tok/s is not comparable with the other runs. The warm-up round (prompts of 512 tokens) failed completely for the same reason.",
+    "note": "The server takes a capacity of 640 rows for 64 slots. The 117 requests whose prompt and 256 new tokens need more than 640 rows get HTTP 400, so the 395 served requests have the short prompts, and the output tok/s is not comparable with the other runs. The warm-up round (prompts of 512 tokens) failed completely for the same reason.",
     "rates": [
       "4",
       "8",

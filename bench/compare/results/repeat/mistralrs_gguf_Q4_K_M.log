@@ -1,0 +1,7 @@
+SERVER_READY after 2.3 s (load, not in the runs)
+WARMUP: prompt_tokens=134 new_tokens=256 chunks=256 ttft_ms=69.3 decode_tok_s=120.8 total_ms=2180.7
+FIRST20_TEXT: '### The Printing Press and the Birth of the Modern World\n\nThe printing press, invented by Johannes Gutenberg'
+TEXT: '### The Printing Press and the Birth of the Modern World\n\nThe printing press, invented by Johannes Gutenberg in the 15th century, revolutionized the way information was disseminated across Europe. This invention, which allowed for the mass production of books, marked a turning point in the history o'
+RUN 1: prompt_tokens=134 new_tokens=256 chunks=256 ttft_ms=68.3 decode_tok_s=118.3 total_ms=2223.9
+RUN 2: prompt_tokens=134 new_tokens=256 chunks=256 ttft_ms=65.1 decode_tok_s=119.9 total_ms=2191.5
+RUN 3: prompt_tokens=134 new_tokens=256 chunks=256 ttft_ms=68.5 decode_tok_s=120.4 total_ms=2187.3

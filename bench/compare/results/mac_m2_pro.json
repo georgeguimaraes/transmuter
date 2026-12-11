@@ -8,11 +8,11 @@
   },
   "mlx_linked_by_emlx": "0.32.4",
   "machine": {
-    "date": "2026-12-10T00:48:02Z",
+    "date": "2026-12-11T04:55:30Z",
     "chip": "Apple M2 Pro",
     "memory_gb": "16",
     "macos": "27.2.1 (26B131)",
-    "transmuter_commit": "f7c5c3f38e015f73c1d32767a1d5464e101a3091",
+    "transmuter_commit": "a06ac9ada7bd8c2cf6d4f22adf3d22cfabe6e32f",
     "elixir": "1.20.5",
     "otp": "29",
     "nx": "1.1.0",
@@ -36,43 +36,43 @@
       ],
       "measured_runs": 3,
       "ttft_ms": {
-        "median": 94.7,
-        "min": 88.8,
-        "max": 98.0,
+        "median": 79.1,
+        "min": 76.6,
+        "max": 79.9,
         "values": [
-          88.8,
-          94.7,
-          98.0
+          79.1,
+          76.6,
+          79.9
         ]
       },
       "decode_tok_s": {
-        "median": 63.7,
-        "min": 62.5,
-        "max": 64.6,
+        "median": 71.3,
+        "min": 71.0,
+        "max": 71.5,
         "values": [
-          64.6,
-          62.5,
-          63.7
+          71.0,
+          71.3,
+          71.5
         ]
       },
       "total_ms": {
-        "median": 4101.2,
-        "min": 4038.4,
-        "max": 4177.5,
+        "median": 3655.1,
+        "min": 3644.5,
+        "max": 3669.3,
         "values": [
-          4038.4,
-          4177.5,
-          4101.2
+          3669.3,
+          3655.1,
+          3644.5
         ]
       },
       "warmup": {
         "prompt_tokens": 134.0,
         "new_tokens": 256.0,
-        "ttft_ms": 158.4,
-        "decode_tok_s": 63.4,
-        "total_ms": 4182.9
+        "ttft_ms": 151.9,
+        "decode_tok_s": 59.1,
+        "total_ms": 4466.9
       },
-      "load": "LOAD 1160.4 ms, COMPILE call 43.6 ms, variant fp16, prompt 134 tokens, decode_steps 1, mode in_place",
+      "load": "LOAD 1410.2 ms, COMPILE call 41.3 ms, variant fp16, prompt 134 tokens, decode_steps 1, mode in_place",
       "FIRST20_IDS": [
         14374,
         576,
@@ -97,11 +97,11 @@
       ],
       "FIRST20_TEXT": "\"### The Printing Press and the Transformation of Europe Between 1450 and 165\"",
       "nocallback_total_ms": [
-        4126.6,
-        4149.8,
-        4090.6
+        3752.7,
+        3662.5,
+        3685.8
       ],
-      "uptime_before": "21:48  up 2 days, 12:51, 3 users, load averages: 5.15 5.59 4.12"
+      "uptime_before": " 1:55  up 3 days, 16:58, 3 users, load averages: 2.78 2.85 2.90"
     },
     {
       "id": "transmuter_fp16_k8",
@@ -116,43 +116,43 @@
       ],
       "measured_runs": 3,
       "ttft_ms": {
-        "median": 94.0,
-        "min": 93.8,
-        "max": 99.7,
+        "median": 76.6,
+        "min": 75.0,
+        "max": 76.7,
         "values": [
-          99.7,
-          94.0,
-          93.8
+          76.7,
+          75.0,
+          76.6
         ]
       },
       "decode_tok_s": {
-        "median": 72.6,
-        "min": 72.2,
-        "max": 72.8,
+        "median": 79.1,
+        "min": 78.9,
+        "max": 79.7,
         "values": [
-          72.2,
-          72.6,
-          72.8
+          78.9,
+          79.7,
+          79.1
         ]
       },
       "total_ms": {
-        "median": 3607.2,
-        "min": 3597.3,
-        "max": 3632.0,
+        "median": 3302.1,
+        "min": 3274.1,
+        "max": 3308.0,
         "values": [
-          3632.0,
-          3607.2,
-          3597.3
+          3308.0,
+          3274.1,
+          3302.1
         ]
       },
       "warmup": {
         "prompt_tokens": 134.0,
         "new_tokens": 256.0,
-        "ttft_ms": 213.4,
-        "decode_tok_s": 57.0,
-        "total_ms": 4690.0
+        "ttft_ms": 130.3,
+        "decode_tok_s": 60.8,
+        "total_ms": 4322.3
       },
-      "load": "LOAD 1058.8 ms, COMPILE call 452.4 ms, variant fp16, prompt 134 tokens, decode_steps 8, mode in_place",
+      "load": "LOAD 1004.7 ms, COMPILE call 473.0 ms, variant fp16, prompt 134 tokens, decode_steps 8, mode in_place",
       "FIRST20_IDS": [
         14374,
         576,
@@ -177,11 +177,11 @@
       ],
       "FIRST20_TEXT": "\"### The Printing Press and the Transformation of Europe Between 1450 and 165\"",
       "nocallback_total_ms": [
-        3612.1,
-        3617.7,
-        3634.6
+        3251.1,
+        3281.8,
+        3299.5
       ],
-      "uptime_before": "21:48  up 2 days, 12:51, 3 users, load averages: 4.23 5.31 4.07"
+      "uptime_before": " 1:56  up 3 days, 16:59, 3 users, load averages: 2.92 2.86 2.90"
     },
     {
       "id": "transmuter_q4f16_k1",
@@ -196,43 +196,43 @@
       ],
       "measured_runs": 3,
       "ttft_ms": {
-        "median": 106.7,
-        "min": 98.3,
-        "max": 108.7,
+        "median": 83.1,
+        "min": 81.2,
+        "max": 88.1,
         "values": [
-          98.3,
-          106.7,
-          108.7
+          88.1,
+          81.2,
+          83.1
         ]
       },
       "decode_tok_s": {
-        "median": 95.0,
-        "min": 94.2,
-        "max": 95.3,
+        "median": 106.7,
+        "min": 106.6,
+        "max": 106.8,
         "values": [
-          95.3,
-          95.0,
-          94.2
+          106.7,
+          106.8,
+          106.6
         ]
       },
       "total_ms": {
-        "median": 2789.8,
-        "min": 2774.7,
-        "max": 2817.2,
+        "median": 2474.3,
+        "min": 2469.5,
+        "max": 2477.2,
         "values": [
-          2774.7,
-          2789.8,
-          2817.2
+          2477.2,
+          2469.5,
+          2474.3
         ]
       },
       "warmup": {
         "prompt_tokens": 134.0,
         "new_tokens": 256.0,
-        "ttft_ms": 188.6,
-        "decode_tok_s": 89.6,
-        "total_ms": 3034.0
+        "ttft_ms": 154.1,
+        "decode_tok_s": 100.8,
+        "total_ms": 2683.0
       },
-      "load": "LOAD 972.1 ms, COMPILE call 49.9 ms, variant q4f16, prompt 134 tokens, decode_steps 1, mode in_place",
+      "load": "LOAD 914.8 ms, COMPILE call 45.1 ms, variant q4f16, prompt 134 tokens, decode_steps 1, mode in_place",
       "FIRST20_IDS": [
         14374,
         576,
@@ -257,11 +257,11 @@
       ],
       "FIRST20_TEXT": "\"### The Printing Press and Its Impact on Europe Between 1450 and 165\"",
       "nocallback_total_ms": [
-        2784.4,
-        2797.7,
-        2793.8
+        2476.6,
+        2476.5,
+        2487.0
       ],
-      "uptime_before": "21:49  up 2 days, 12:52, 3 users, load averages: 3.74 5.10 4.04"
+      "uptime_before": " 1:56  up 3 days, 16:59, 3 users, load averages: 2.68 2.81 2.88"
     },
     {
       "id": "transmuter_q4f16_k8",
@@ -276,43 +276,43 @@
       ],
       "measured_runs": 3,
       "ttft_ms": {
-        "median": 107.0,
-        "min": 105.6,
-        "max": 112.2,
+        "median": 81.7,
+        "min": 81.2,
+        "max": 85.8,
         "values": [
-          112.2,
-          105.6,
-          107.0
+          85.8,
+          81.2,
+          81.7
         ]
       },
       "decode_tok_s": {
-        "median": 111.9,
-        "min": 111.1,
-        "max": 112.7,
+        "median": 125.3,
+        "min": 124.1,
+        "max": 125.8,
         "values": [
-          112.7,
-          111.1,
-          111.9
+          125.8,
+          125.3,
+          124.1
         ]
       },
       "total_ms": {
-        "median": 2386.3,
-        "min": 2375.1,
-        "max": 2401.1,
+        "median": 2116.9,
+        "min": 2112.5,
+        "max": 2136.3,
         "values": [
-          2375.1,
-          2401.1,
-          2386.3
+          2112.5,
+          2116.9,
+          2136.3
         ]
       },
       "warmup": {
         "prompt_tokens": 134.0,
         "new_tokens": 256.0,
-        "ttft_ms": 187.8,
-        "decode_tok_s": 66.7,
-        "total_ms": 4011.3
+        "ttft_ms": 150.3,
+        "decode_tok_s": 70.4,
+        "total_ms": 3770.8
       },
-      "load": "LOAD 1114.8 ms, COMPILE call 520.9 ms, variant q4f16, prompt 134 tokens, decode_steps 8, mode in_place",
+      "load": "LOAD 892.4 ms, COMPILE call 552.0 ms, variant q4f16, prompt 134 tokens, decode_steps 8, mode in_place",
       "FIRST20_IDS": [
         14374,
         576,
@@ -337,11 +337,11 @@
       ],
       "FIRST20_TEXT": "\"### The Printing Press and Its Impact on Europe Between 1450 and 165\"",
       "nocallback_total_ms": [
-        2385.3,
-        2396.7,
-        2388.6
+        2131.1,
+        2129.1,
+        2110.9
       ],
-      "uptime_before": "21:49  up 2 days, 12:52, 3 users, load averages: 3.64 4.97 4.02"
+      "uptime_before": " 1:56  up 3 days, 17 hrs, 3 users, load averages: 2.64 2.79 2.87"
     },
     {
       "id": "transmuter_q4_k1",
@@ -356,43 +356,43 @@
       ],
       "measured_runs": 3,
       "ttft_ms": {
-        "median": 118.4,
-        "min": 115.6,
-        "max": 127.1,
+        "median": 96.4,
+        "min": 94.9,
+        "max": 102.8,
         "values": [
-          127.1,
-          115.6,
-          118.4
+          102.8,
+          94.9,
+          96.4
         ]
       },
       "decode_tok_s": {
-        "median": 81.1,
-        "min": 80.6,
-        "max": 81.3,
+        "median": 90.9,
+        "min": 90.8,
+        "max": 91.5,
         "values": [
-          80.6,
-          81.1,
-          81.3
+          90.9,
+          90.8,
+          91.5
         ]
       },
       "total_ms": {
-        "median": 3259.9,
-        "min": 3256.9,
-        "max": 3290.5,
+        "median": 2902.2,
+        "min": 2883.2,
+        "max": 2909.0,
         "values": [
-          3290.5,
-          3259.9,
-          3256.9
+          2909.0,
+          2902.2,
+          2883.2
         ]
       },
       "warmup": {
         "prompt_tokens": 134.0,
         "new_tokens": 256.0,
-        "ttft_ms": 199.3,
-        "decode_tok_s": 76.9,
-        "total_ms": 3515.4
+        "ttft_ms": 184.4,
+        "decode_tok_s": 86.2,
+        "total_ms": 3142.1
       },
-      "load": "LOAD 1045.2 ms, COMPILE call 49.5 ms, variant q4, prompt 134 tokens, decode_steps 1, mode in_place",
+      "load": "LOAD 1160.7 ms, COMPILE call 46.3 ms, variant q4, prompt 134 tokens, decode_steps 1, mode in_place",
       "FIRST20_IDS": [
         14374,
         576,
@@ -417,11 +417,11 @@
       ],
       "FIRST20_TEXT": "\"### The Printing Press and Its Impact on Europe Between 1450 and 165\"",
       "nocallback_total_ms": [
-        3273.4,
-        3283.9,
-        3273.9
+        2893.2,
+        2908.4,
+        2865.8
       ],
-      "uptime_before": "21:49  up 2 days, 12:53, 3 users, load averages: 3.42 4.82 3.98"
+      "uptime_before": " 1:57  up 3 days, 17 hrs, 3 users, load averages: 2.60 2.77 2.86"
     },
     {
       "id": "transmuter_q4_k8",
@@ -436,43 +436,43 @@
       ],
       "measured_runs": 3,
       "ttft_ms": {
-        "median": 119.2,
-        "min": 112.3,
-        "max": 125.8,
+        "median": 97.3,
+        "min": 97.3,
+        "max": 103.5,
         "values": [
-          125.8,
-          119.2,
-          112.3
+          103.5,
+          97.3,
+          97.3
         ]
       },
       "decode_tok_s": {
-        "median": 95.4,
-        "min": 95.4,
-        "max": 96.3,
+        "median": 108.1,
+        "min": 107.1,
+        "max": 109.0,
         "values": [
-          95.4,
-          96.3,
-          95.4
+          109.0,
+          107.1,
+          108.1
         ]
       },
       "total_ms": {
-        "median": 2785.6,
-        "min": 2768.3,
-        "max": 2799.8,
+        "median": 2456.8,
+        "min": 2444.0,
+        "max": 2479.4,
         "values": [
-          2799.8,
-          2768.3,
-          2785.6
+          2444.0,
+          2479.4,
+          2456.8
         ]
       },
       "warmup": {
         "prompt_tokens": 134.0,
         "new_tokens": 256.0,
-        "ttft_ms": 202.1,
-        "decode_tok_s": 61.1,
-        "total_ms": 4377.9
+        "ttft_ms": 173.5,
+        "decode_tok_s": 63.9,
+        "total_ms": 4163.8
       },
-      "load": "LOAD 1078.2 ms, COMPILE call 519.6 ms, variant q4, prompt 134 tokens, decode_steps 8, mode in_place",
+      "load": "LOAD 1007.0 ms, COMPILE call 525.0 ms, variant q4, prompt 134 tokens, decode_steps 8, mode in_place",
       "FIRST20_IDS": [
         14374,
         576,
@@ -497,11 +497,11 @@
       ],
       "FIRST20_TEXT": "\"### The Printing Press and Its Impact on Europe Between 1450 and 165\"",
       "nocallback_total_ms": [
-        2778.6,
-        2787.9,
-        2770.0
+        2464.1,
+        2482.8,
+        2464.7
       ],
-      "uptime_before": "21:50  up 2 days, 12:53, 3 users, load averages: 3.54 4.74 3.98"
+      "uptime_before": " 1:57  up 3 days, 17 hrs, 3 users, load averages: 3.21 2.90 2.90"
     },
     {
       "id": "candle_f16",
@@ -516,44 +516,44 @@
       ],
       "measured_runs": 3,
       "ttft_ms": {
-        "median": 81.6,
-        "min": 80.3,
-        "max": 81.9,
+        "median": 72.7,
+        "min": 71.4,
+        "max": 77.3,
         "values": [
-          81.9,
-          81.6,
-          80.3
+          72.7,
+          71.4,
+          77.3
         ]
       },
       "decode_tok_s": {
-        "median": 78.0,
-        "min": 77.8,
-        "max": 79.0,
+        "median": 90.0,
+        "min": 84.9,
+        "max": 90.2,
         "values": [
-          77.8,
-          79.0,
-          78.0
+          84.9,
+          90.2,
+          90.0
         ]
       },
       "total_ms": {
-        "median": 3347.8,
-        "min": 3311.2,
-        "max": 3358.7,
+        "median": 2910.4,
+        "min": 2899.6,
+        "max": 3074.5,
         "values": [
-          3358.7,
-          3311.2,
-          3347.8
+          3074.5,
+          2899.6,
+          2910.4
         ]
       },
       "warmup": {
         "prompt_tokens": 134.0,
         "new_tokens": 256.0,
-        "ttft_ms": 128.0,
-        "prefill_tok_s": 1046.6,
-        "decode_tok_s": 79.2,
-        "total_ms": 3349.4
+        "ttft_ms": 124.1,
+        "prefill_tok_s": 1079.8,
+        "decode_tok_s": 86.0,
+        "total_ms": 3089.2
       },
-      "load": "loaded the model in 1.834249708s",
+      "load": "loaded the model in 1.798087041s",
       "FIRST20_IDS": [
         14374,
         576,
@@ -577,7 +577,7 @@
         20
       ],
       "FIRST20_TEXT": "'### The Printing Press and the Transformation of Europe Between 1450 and 165'",
-      "uptime_before": "21:50  up 2 days, 12:53, 3 users, load averages: 3.80 4.71 3.99"
+      "uptime_before": " 1:57  up 3 days, 17:01, 3 users, load averages: 3.25 2.92 2.91"
     },
     {
       "id": "candle_gguf_Q4_K_M",
@@ -592,42 +592,42 @@
       ],
       "measured_runs": 3,
       "ttft_ms": {
-        "median": 88.1,
-        "min": 86.9,
-        "max": 89.2,
+        "median": 80.9,
+        "min": 77.2,
+        "max": 81.3,
         "values": [
-          89.2,
-          88.1,
-          86.9
+          77.2,
+          81.3,
+          80.9
         ]
       },
       "decode_tok_s": {
-        "median": 100.3,
-        "min": 100.0,
-        "max": 100.6,
+        "median": 117.6,
+        "min": 117.2,
+        "max": 117.7,
         "values": [
-          100.0,
-          100.6,
-          100.3
+          117.7,
+          117.2,
+          117.6
         ]
       },
       "total_ms": {
-        "median": 2630.4,
-        "min": 2622.7,
-        "max": 2638.6,
+        "median": 2249.8,
+        "min": 2244.0,
+        "max": 2256.4,
         "values": [
-          2638.6,
-          2622.7,
-          2630.4
+          2244.0,
+          2256.4,
+          2249.8
         ]
       },
       "warmup": {
         "prompt_tokens": 134.0,
         "new_tokens": 256.0,
-        "ttft_ms": 112.1,
-        "prefill_tok_s": 1194.8,
-        "decode_tok_s": 100.4,
-        "total_ms": 2651.0
+        "ttft_ms": 103.5,
+        "prefill_tok_s": 1294.6,
+        "decode_tok_s": 118.0,
+        "total_ms": 2264.6
       },
       "load": "loaded 310 tensors (390.75MB) in 0.41s",
       "FIRST20_IDS": [
@@ -653,7 +653,7 @@
         51586
       ],
       "FIRST20_TEXT": "'### The Printing Press and the Birth of the Modern World\\n\\nThe printing press, invented by Johannes Gutenberg'",
-      "uptime_before": "21:50  up 2 days, 12:54, 3 users, load averages: 3.56 4.61 3.97"
+      "uptime_before": " 1:58  up 3 days, 17:01, 3 users, load averages: 3.76 3.04 2.95"
     },
     {
       "id": "candle_gguf_Q8_0",
@@ -668,42 +668,42 @@
       ],
       "measured_runs": 3,
       "ttft_ms": {
-        "median": 81.5,
-        "min": 81.1,
-        "max": 82.0,
+        "median": 69.8,
+        "min": 69.7,
+        "max": 74.0,
         "values": [
-          81.5,
-          82.0,
-          81.1
+          69.8,
+          69.7,
+          74.0
         ]
       },
       "decode_tok_s": {
-        "median": 96.2,
-        "min": 94.9,
-        "max": 96.3,
+        "median": 114.1,
+        "min": 113.5,
+        "max": 114.2,
         "values": [
-          94.9,
-          96.3,
-          96.2
+          114.2,
+          114.1,
+          113.5
         ]
       },
       "total_ms": {
-        "median": 2732.5,
-        "min": 2730.0,
-        "max": 2767.7,
+        "median": 2303.9,
+        "min": 2302.1,
+        "max": 2321.2,
         "values": [
-          2767.7,
-          2730.0,
-          2732.5
+          2302.1,
+          2303.9,
+          2321.2
         ]
       },
       "warmup": {
         "prompt_tokens": 134.0,
         "new_tokens": 256.0,
-        "ttft_ms": 107.2,
-        "prefill_tok_s": 1250.3,
-        "decode_tok_s": 97.0,
-        "total_ms": 2736.2
+        "ttft_ms": 90.7,
+        "prefill_tok_s": 1478.0,
+        "decode_tok_s": 113.7,
+        "total_ms": 2333.8
       },
       "load": "loaded 310 tensors (633.50MB) in 0.41s",
       "FIRST20_IDS": [
@@ -729,7 +729,7 @@
         20
       ],
       "FIRST20_TEXT": "'### The Printing Press and the Transformation of Europe Between 1450 and 165'",
-      "uptime_before": "21:51  up 2 days, 12:54, 3 users, load averages: 3.33 4.52 3.94"
+      "uptime_before": " 1:58  up 3 days, 17:01, 3 users, load averages: 3.57 3.02 2.95"
     },
     {
       "id": "mistralrs_f16",
@@ -744,46 +744,46 @@
       ],
       "measured_runs": 3,
       "ttft_ms": {
-        "median": 70.1,
-        "min": 64.3,
-        "max": 70.2,
+        "median": 65.4,
+        "min": 63.7,
+        "max": 66.5,
         "values": [
-          70.2,
-          64.3,
-          70.1
+          63.7,
+          65.4,
+          66.5
         ]
       },
       "decode_tok_s": {
-        "median": 86.9,
-        "min": 85.8,
-        "max": 87.9,
+        "median": 97.5,
+        "min": 97.2,
+        "max": 97.7,
         "values": [
-          87.9,
-          86.9,
-          85.8
+          97.7,
+          97.2,
+          97.5
         ]
       },
       "total_ms": {
-        "median": 2998.1,
-        "min": 2971.8,
-        "max": 3042.3,
+        "median": 2681.4,
+        "min": 2672.7,
+        "max": 2687.7,
         "values": [
-          2971.8,
-          2998.1,
-          3042.3
+          2672.7,
+          2687.7,
+          2681.4
         ]
       },
       "warmup": {
         "prompt_tokens": 134.0,
         "new_tokens": 256.0,
         "chunks": 256.0,
-        "ttft_ms": 65.0,
-        "decode_tok_s": 86.9,
-        "total_ms": 2997.8
+        "ttft_ms": 64.0,
+        "decode_tok_s": 95.6,
+        "total_ms": 2730.9
       },
-      "load": "SERVER_READY after 3.3 s (load, not in the runs)",
+      "load": "SERVER_READY after 2.8 s (load, not in the runs)",
       "FIRST20_TEXT": "'### The Printing Press and the Transformation of Europe Between 1450 and 165'",
-      "uptime_before": "21:51  up 2 days, 12:54, 3 users, load averages: 3.59 4.54 3.96"
+      "uptime_before": " 1:58  up 3 days, 17:01, 3 users, load averages: 3.61 3.05 2.96"
     },
     {
       "id": "mistralrs_gguf_Q4_K_M",
@@ -798,46 +798,46 @@
       ],
       "measured_runs": 3,
       "ttft_ms": {
-        "median": 72.8,
-        "min": 71.1,
-        "max": 73.9,
+        "median": 67.6,
+        "min": 64.8,
+        "max": 68.0,
         "values": [
-          73.9,
-          71.1,
-          72.8
+          67.6,
+          68.0,
+          64.8
         ]
       },
       "decode_tok_s": {
-        "median": 109.5,
-        "min": 109.4,
-        "max": 109.5,
+        "median": 121.1,
+        "min": 120.7,
+        "max": 121.6,
         "values": [
-          109.5,
-          109.4,
-          109.5
+          121.6,
+          121.1,
+          120.7
         ]
       },
       "total_ms": {
-        "median": 2402.3,
-        "min": 2400.8,
-        "max": 2402.7,
+        "median": 2173.0,
+        "min": 2165.0,
+        "max": 2177.1,
         "values": [
-          2402.7,
-          2402.3,
-          2400.8
+          2165.0,
+          2173.0,
+          2177.1
         ]
       },
       "warmup": {
         "prompt_tokens": 134.0,
         "new_tokens": 256.0,
         "chunks": 256.0,
-        "ttft_ms": 71.7,
-        "decode_tok_s": 109.0,
-        "total_ms": 2411.0
+        "ttft_ms": 67.2,
+        "decode_tok_s": 121.2,
+        "total_ms": 2171.8
       },
-      "load": "SERVER_READY after 2.8 s (load, not in the runs)",
+      "load": "SERVER_READY after 2.3 s (load, not in the runs)",
       "FIRST20_TEXT": "'### The Printing Press and the Birth of the Modern World\\n\\nThe printing press, invented by Johannes Gutenberg'",
-      "uptime_before": "21:51  up 2 days, 12:54, 3 users, load averages: 4.85 4.80 4.06"
+      "uptime_before": " 1:58  up 3 days, 17:01, 3 users, load averages: 4.20 3.21 3.02"
     },
     {
       "id": "mistralrs_gguf_Q8_0",
@@ -852,46 +852,46 @@
       ],
       "measured_runs": 3,
       "ttft_ms": {
-        "median": 66.1,
-        "min": 65.4,
-        "max": 66.2,
+        "median": 62.4,
+        "min": 60.1,
+        "max": 63.9,
         "values": [
-          65.4,
-          66.2,
-          66.1
+          60.1,
+          63.9,
+          62.4
         ]
       },
       "decode_tok_s": {
-        "median": 103.9,
-        "min": 103.2,
-        "max": 105.5,
+        "median": 118.5,
+        "min": 114.2,
+        "max": 118.7,
         "values": [
-          103.2,
-          103.9,
-          105.5
+          118.5,
+          114.2,
+          118.7
         ]
       },
       "total_ms": {
-        "median": 2520.8,
-        "min": 2483.2,
-        "max": 2535.5,
+        "median": 2211.7,
+        "min": 2210.0,
+        "max": 2296.5,
         "values": [
-          2535.5,
-          2520.8,
-          2483.2
+          2211.7,
+          2296.5,
+          2210.0
         ]
       },
       "warmup": {
         "prompt_tokens": 134.0,
         "new_tokens": 256.0,
         "chunks": 256.0,
-        "ttft_ms": 68.7,
-        "decode_tok_s": 101.3,
-        "total_ms": 2585.0
+        "ttft_ms": 61.4,
+        "decode_tok_s": 115.6,
+        "total_ms": 2267.1
       },
-      "load": "SERVER_READY after 3.4 s (load, not in the runs)",
+      "load": "SERVER_READY after 2.9 s (load, not in the runs)",
       "FIRST20_TEXT": "'### The Printing Press and the Transformation of Europe Between 1450 and 165'",
-      "uptime_before": "21:51  up 2 days, 12:55, 3 users, load averages: 4.61 4.75 4.06"
+      "uptime_before": " 1:58  up 3 days, 17:02, 3 users, load averages: 4.79 3.38 3.08"
     }
   ]
 }

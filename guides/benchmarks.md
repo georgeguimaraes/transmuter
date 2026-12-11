@@ -10,8 +10,8 @@ All engines ran Qwen3-0.6B. The scripts, the settings and the raw results are in
 
 ## Summary
 
-- **Serving on CUDA:** vLLM is the fastest engine at each load. With the paged KV cache of PR #13, Transmuter gives 73% of the throughput of vLLM at saturation. With the contiguous KV cache of the current release, it gives 34%, because only 28 sequences of 1280 tokens fit in the GPU memory.
-- **One stream on a Mac:** with 4-bit weights, Transmuter decodes at 111.9 tokens/s, candle at 100.3 and mistral.rs at 109.5. With fp16 weights, Transmuter is 7% slower than candle and 16% slower than mistral.rs. The time to the first token of Transmuter is 12 to 34 ms longer.
+- **Serving on CUDA:** vLLM is the fastest engine at each load. At saturation, Transmuter gives 76% of the throughput of vLLM with the contiguous KV cache of the current release, and 73% with the paged KV cache of PR #13.
+- **One stream on a Mac:** with 4-bit weights, Transmuter decodes at 125.3 tokens/s, candle at 117.6 and mistral.rs at 121.1. With fp16 weights and `decode_steps: 8`, Transmuter is 12% slower than candle and 19% slower than mistral.rs. With the same weights, the time to the first token of Transmuter is 1 to 16 ms longer than in the other engines.
 - **Breadth:** Transmuter runs 97 tested architecture families. Of these 97 families, candle has code for 37, Bumblebee for 25 and mistral.rs for 19.
 
 ## Serving on CUDA
@@ -30,26 +30,28 @@ Each engine served the same requests through an OpenAI-compatible HTTP API. One 
 | Engine | Running sequences | tok/s at 4 req/s | tok/s, unlimited | TTFT p50 at 4 req/s | TPOT p50 at 4 req/s |
 |---|---|---|---|---|---|
 | vLLM 0.34.0 | 64 | 1012 | 3584 | 28 ms | 6.4 ms |
+| Transmuter, contiguous KV cache | 56 | 1005 | 2712 | 99 ms | 10.6 ms |
 | Transmuter, paged KV cache (PR #13) | 64 | 1001 | 2620 | 113 ms | 12.9 ms |
 | mistral.rs 0.9.5 | 32 | 1009 | 1462 (2140 at 16 req/s) | 33 ms | 7.0 ms |
-| Transmuter, contiguous KV cache | 28 | 985 | 1216 | 180 ms | 21.2 ms |
 
 TTFT is the time to the first token. TPOT is the time for each output token after the first token.
 
-At 4 requests/s, all engines keep up with the load. The difference is in the latency: the decode step of Transmuter takes 2.0 times (paged) to 3.3 times (contiguous) as long as the decode step of vLLM. At saturation, the number of sequences that run together sets the throughput. The paged KV cache lets Transmuter run 64 sequences, and it gives 2.15 times the throughput of the contiguous cache.
+At 4 requests/s, all engines keep up with the load. The difference is in the latency: the time for each output token of Transmuter is 1.6 times (contiguous) to 2.0 times (paged) the time of vLLM. At saturation, the number of sequences that run together sets the throughput.
+
+The contiguous KV cache holds 56 sequences of 1280 tokens on this GPU. With 60 sequences, the server does not start. The two KV caches of Transmuter give the same throughput within 4% at each load, and each value is from one run. The paged KV cache runs from the branch of PR #13, which does not have the changes of the current release.
 
 mistral.rs ran with 32 sequences. With 64 sequences, its KV cache of 3 GiB (28,032 tokens) is too small for this workload, and it gave 814 tok/s at saturation. With its automatic KV cache size, mistral.rs refused all requests with HTTP 503 on this GPU.
 
 ### Engine settings
 
-- Transmuter: `ContinuousBatching` with `decode_steps: 8`, a capacity of 1280 tokens, and EXLA. The server is `bench/compare/openai_server.exs`. The model is the ONNX fp16 export `onnx-community/Qwen3-0.6B-ONNX`.
+- Transmuter: `ContinuousBatching` with `decode_steps: 8`, a capacity of 1280 tokens, `compile_steps: true`, and EXLA. The server is `bench/compare/openai_server.exs`. The model is the ONNX fp16 export `onnx-community/Qwen3-0.6B-ONNX`.
 - vLLM: `--dtype float16 --max-model-len 1280 --max-num-seqs 64 --gpu-memory-utilization 0.85`. The model is `Qwen/Qwen3-0.6B`.
 - mistral.rs: `--dtype f16 --max-seqs 32 --kv-cache 3GiB`, with FlashInfer and CUDA graphs. The model is `Qwen/Qwen3-0.6B`.
 - candle has no OpenAI-compatible server, so it is not in this part.
 
 ### Differences between the engines
 
-- Kernels: vLLM uses FlashAttention 2, `torch.compile` and CUDA graphs. Transmuter runs a graph that XLA compiles, and the paged branch uses the paged attention of cuDNN for decode.
+- Kernels: vLLM uses FlashAttention 2, `torch.compile` and CUDA graphs. Transmuter runs a graph that XLA compiles. With the contiguous KV cache, EXLA runs the attention as the flash attention of cuDNN, with the length of each sequence. The paged branch uses the paged attention of cuDNN for decode.
 - Fixed output length: `ContinuousBatching` has no `ignore_eos` option for each request. The Transmuter server starts with `min_new_tokens: 256`, which removes the eos tokens in each step.
 - Streaming: Transmuter sends the 8 tokens of a decode loop together. So its inter-token latency is not comparable, and the table gives TPOT.
 - Each value is from one run.
@@ -70,22 +72,22 @@ Each engine generated 256 tokens from the same prompt of 134 tokens, with greedy
 
 | Engine | Weights | TTFT | Decode |
 |---|---|---|---|
-| Transmuter, `decode_steps: 1` | ONNX fp16 | 94.7 ms | 63.7 tok/s |
-| Transmuter, `decode_steps: 8` | ONNX fp16 | 94.0 ms | 72.6 tok/s |
-| candle | safetensors as f16 | 81.6 ms | 78.0 tok/s |
-| mistral.rs | safetensors as f16 | 70.1 ms | 86.9 tok/s |
-| Transmuter, `decode_steps: 1` | ONNX q4f16 | 106.7 ms | 95.0 tok/s |
-| Transmuter, `decode_steps: 8` | ONNX q4f16 | 107.0 ms | 111.9 tok/s |
-| candle | GGUF Q4_K_M | 88.1 ms | 100.3 tok/s |
-| mistral.rs | GGUF Q4_K_M | 72.8 ms | 109.5 tok/s |
+| Transmuter, `decode_steps: 1` | ONNX fp16 | 79.1 ms | 71.3 tok/s |
+| Transmuter, `decode_steps: 8` | ONNX fp16 | 76.6 ms | 79.1 tok/s |
+| candle | safetensors as f16 | 72.7 ms | 90.0 tok/s |
+| mistral.rs | safetensors as f16 | 65.4 ms | 97.5 tok/s |
+| Transmuter, `decode_steps: 1` | ONNX q4f16 | 83.1 ms | 106.7 tok/s |
+| Transmuter, `decode_steps: 8` | ONNX q4f16 | 81.7 ms | 125.3 tok/s |
+| candle | GGUF Q4_K_M | 80.9 ms | 117.6 tok/s |
+| mistral.rs | GGUF Q4_K_M | 67.6 ms | 121.1 tok/s |
 
 Decode is the speed after the first token. It does not include the prefill.
 
-The Mac was a desktop in use during the sweep, and other applications used the GPU too. An earlier sweep with less load gave higher values for all engines: 84.5 tok/s for Transmuter fp16 with `decode_steps: 8`, 93.8 for candle and 95.7 for mistral.rs, and 131.9 tok/s for candle and 132.6 for mistral.rs with Q4_K_M. That sweep has no 4-bit value of Transmuter with `decode_steps: 8`. Compare the rows of one sweep only. The earlier sweep is in `bench/compare/results/mac_m2_pro_first_sweep.json`.
+The Mac was a desktop with other applications open. In this sweep, the load average was 2.6 to 2.9 for the Transmuter rows and 3.3 to 4.8 for the candle and mistral.rs rows. A second sweep ran right after this sweep, with a load average of 3.9 to 4.8 for the Transmuter rows and 3.2 to 3.6 for the other rows. Its decode values are within 3% for Transmuter and within 7% for candle. Two mistral.rs rows of the second sweep were slower: 87.6 tok/s for f16 and 69.5 tok/s for Q8_0. The values change with the load of the machine, so compare the rows of one sweep only. The second sweep is in `bench/compare/results/mac_m2_pro_repeat.json`.
 
 The 4-bit formats are not the same. The q4f16 export keeps the embeddings and the tied `lm_head` in f16, so Transmuter reads 311 MB of f16 weights for each token. The GGUF Q4_K_M file stores them in 6 bits. The fp16 rows use the same weights in each engine.
 
-`decode_steps: 8` runs 8 decode steps in one compiled loop, so the host starts fewer GPU programs. It gives 14% to 18% more speed in these runs. See "Decode loops" in `Transmuter.Generation`.
+`decode_steps: 8` runs 8 decode steps in one compiled loop, so the host starts fewer GPU programs. It gives 11% to 17% more speed in the rows of the table. See "Decode loops" in `Transmuter.Generation`.
 
 ## Model breadth
 

@@ -15,37 +15,37 @@ The invention of the printing press by Johannes Gutenberg in the 14th century ma
 
 The printing press itself was a complex and multifaceted invention that involved several key technical components. At its core, the press was a movable type printing press, which utilized movable type to produce text. The press was designed to be operated by a person or a group of people, who would press the metal type onto a wooden block and then press it onto a sheet of paper. This process was significantly faster and more efficient than the traditional printing methods used in the past. The press also had a mechanism for printing multiple copies of the same text, which allowed for the rapid distribution of books and pamphlets. These features made the
 
- 134 prompt tokens processed: 1250.32 token/s
- 255 tokens generated: 97.46 token/s
+ 134 prompt tokens processed: 1478.05 token/s
+ 255 tokens generated: 114.16 token/s
 FIRST20_IDS: [14374, 576, 50769, 8445, 323, 279, 53652, 315, 4505, 27133, 220, 16, 19, 20, 15, 323, 220, 16, 21, 20]
-RUN 0: prompt_tokens=134 new_tokens=256 ttft_ms=107.2 prefill_tok_s=1250.3 decode_tok_s=97.0 total_ms=2736.2
+RUN 0: prompt_tokens=134 new_tokens=256 ttft_ms=90.7 prefill_tok_s=1478.0 decode_tok_s=113.7 total_ms=2333.8
 ### The Printing Press and the Transformation of Europe Between 1450 and 1650
 
 The invention of the printing press by Johannes Gutenberg in the 14th century marked a revolutionary shift in the dissemination of knowledge across Europe. This invention not only revolutionized the production of books but also fundamentally altered the course of history. By enabling the mass production of texts, the printing press democratized access to information, fostering a culture of literacy and intellectual exchange that would shape the course of European history for centuries to come. This technological breakthrough laid the foundation for the scientific revolution, the Reformation, and the rise of modern science and technology.
 
 The printing press itself was a complex and multifaceted invention that involved several key technical components. At its core, the press was a movable type printing press, which utilized movable type to produce text. The press was designed to be operated by a person or a group of people, who would press the metal type onto a wooden block and then press it onto a sheet of paper. This process was significantly faster and more efficient than the traditional printing methods used in the past. The press also had a mechanism for printing multiple copies of the same text, which allowed for the rapid distribution of books and pamphlets. These features made the
 
- 134 prompt tokens processed: 1644.05 token/s
- 255 tokens generated: 95.28 token/s
+ 134 prompt tokens processed: 1919.50 token/s
+ 255 tokens generated: 114.70 token/s
 FIRST20_IDS: [14374, 576, 50769, 8445, 323, 279, 53652, 315, 4505, 27133, 220, 16, 19, 20, 15, 323, 220, 16, 21, 20]
-RUN 1: prompt_tokens=134 new_tokens=256 ttft_ms=81.5 prefill_tok_s=1644.1 decode_tok_s=94.9 total_ms=2767.7
+RUN 1: prompt_tokens=134 new_tokens=256 ttft_ms=69.8 prefill_tok_s=1919.5 decode_tok_s=114.2 total_ms=2302.1
 ### The Printing Press and the Transformation of Europe Between 1450 and 1650
 
 The invention of the printing press by Johannes Gutenberg in the 14th century marked a revolutionary shift in the dissemination of knowledge across Europe. This invention not only revolutionized the production of books but also fundamentally altered the course of history. By enabling the mass production of texts, the printing press democratized access to information, fostering a culture of literacy and intellectual exchange that would shape the course of European history for centuries to come. This technological breakthrough laid the foundation for the scientific revolution, the Reformation, and the rise of modern science and technology.
 
 The printing press itself was a complex and multifaceted invention that involved several key technical components. At its core, the press was a movable type printing press, which utilized movable type to produce text. The press was designed to be operated by a person or a group of people, who would press the metal type onto a wooden block and then press it onto a sheet of paper. This process was significantly faster and more efficient than the traditional printing methods used in the past. The press also had a mechanism for printing multiple copies of the same text, which allowed for the rapid distribution of books and pamphlets. These features made the
 
- 134 prompt tokens processed: 1633.68 token/s
- 255 tokens generated: 96.64 token/s
+ 134 prompt tokens processed: 1922.70 token/s
+ 255 tokens generated: 114.59 token/s
 FIRST20_IDS: [14374, 576, 50769, 8445, 323, 279, 53652, 315, 4505, 27133, 220, 16, 19, 20, 15, 323, 220, 16, 21, 20]
-RUN 2: prompt_tokens=134 new_tokens=256 ttft_ms=82.0 prefill_tok_s=1633.7 decode_tok_s=96.3 total_ms=2730.0
+RUN 2: prompt_tokens=134 new_tokens=256 ttft_ms=69.7 prefill_tok_s=1922.7 decode_tok_s=114.1 total_ms=2303.9
 ### The Printing Press and the Transformation of Europe Between 1450 and 1650
 
 The invention of the printing press by Johannes Gutenberg in the 14th century marked a revolutionary shift in the dissemination of knowledge across Europe. This invention not only revolutionized the production of books but also fundamentally altered the course of history. By enabling the mass production of texts, the printing press democratized access to information, fostering a culture of literacy and intellectual exchange that would shape the course of European history for centuries to come. This technological breakthrough laid the foundation for the scientific revolution, the Reformation, and the rise of modern science and technology.
 
 The printing press itself was a complex and multifaceted invention that involved several key technical components. At its core, the press was a movable type printing press, which utilized movable type to produce text. The press was designed to be operated by a person or a group of people, who would press the metal type onto a wooden block and then press it onto a sheet of paper. This process was significantly faster and more efficient than the traditional printing methods used in the past. The press also had a mechanism for printing multiple copies of the same text, which allowed for the rapid distribution of books and pamphlets. These features made the
 
- 134 prompt tokens processed: 1652.72 token/s
- 255 tokens generated: 96.53 token/s
+ 134 prompt tokens processed: 1809.89 token/s
+ 255 tokens generated: 113.92 token/s
 FIRST20_IDS: [14374, 576, 50769, 8445, 323, 279, 53652, 315, 4505, 27133, 220, 16, 19, 20, 15, 323, 220, 16, 21, 20]
-RUN 3: prompt_tokens=134 new_tokens=256 ttft_ms=81.1 prefill_tok_s=1652.7 decode_tok_s=96.2 total_ms=2732.5
+RUN 3: prompt_tokens=134 new_tokens=256 ttft_ms=74.0 prefill_tok_s=1809.9 decode_tok_s=113.5 total_ms=2321.2

@@ -1,11 +1,11 @@
-LOAD 1058.8 ms, COMPILE call 452.4 ms, variant fp16, prompt 134 tokens, decode_steps 8, mode in_place
-WARMUP: prompt_tokens=134 new_tokens=256 ttft_ms=213.4 decode_tok_s=57.0 total_ms=4690.0
+LOAD 1004.7 ms, COMPILE call 473.0 ms, variant fp16, prompt 134 tokens, decode_steps 8, mode in_place
+WARMUP: prompt_tokens=134 new_tokens=256 ttft_ms=130.3 decode_tok_s=60.8 total_ms=4322.3
 FIRST20_IDS: [14374, 576, 50769, 8445, 323, 279, 53652, 315, 4505, 27133, 220, 16, 19, 20, 15, 323, 220, 16, 21, 20]
 FIRST20_TEXT: "### The Printing Press and the Transformation of Europe Between 1450 and 165"
 TEXT: "### The Printing Press and the Transformation of Europe Between 1450 and 1650\n\nThe invention of the printing press by Johannes Gutenberg in the 1450s marked a revolutionary shift in the dissemination of knowledge in Europe. This invention not only revolutionized the production of books but also fund"
-RUN 1: prompt_tokens=134 new_tokens=256 ttft_ms=99.7 decode_tok_s=72.2 total_ms=3632.0
-RUN 2: prompt_tokens=134 new_tokens=256 ttft_ms=94.0 decode_tok_s=72.6 total_ms=3607.2
-RUN 3: prompt_tokens=134 new_tokens=256 ttft_ms=93.8 decode_tok_s=72.8 total_ms=3597.3
-NOCALLBACK 1: new_tokens=256 total_ms=3612.1
-NOCALLBACK 2: new_tokens=256 total_ms=3617.7
-NOCALLBACK 3: new_tokens=256 total_ms=3634.6
+RUN 1: prompt_tokens=134 new_tokens=256 ttft_ms=76.7 decode_tok_s=78.9 total_ms=3308.0
+RUN 2: prompt_tokens=134 new_tokens=256 ttft_ms=75.0 decode_tok_s=79.7 total_ms=3274.1
+RUN 3: prompt_tokens=134 new_tokens=256 ttft_ms=76.6 decode_tok_s=79.1 total_ms=3302.1
+NOCALLBACK 1: new_tokens=256 total_ms=3251.1
+NOCALLBACK 2: new_tokens=256 total_ms=3281.8
+NOCALLBACK 3: new_tokens=256 total_ms=3299.5

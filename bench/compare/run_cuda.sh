@@ -24,21 +24,21 @@
 #   see "Host memory on CUDA" in guides/backends_and_performance.md), JOB_SECS (default 3600)
 #
 # Transmuter runs bench/compare/openai_server.exs with IGNORE_EOS=1, DECODE_STEPS=8 and
-# DEVICE_MEMORY=11291066368. The contiguous cache of main holds 1280 rows for at most 28 slots
-# on this GPU, so its run is: SLOTS=28 run_cuda.sh tm-main tm-main-28.
+# DEVICE_MEMORY=11291066368. The contiguous cache of main holds 1280 rows for at most 56 slots
+# on this GPU, so its run is: SLOTS=56 run_cuda.sh tm-main tm-main-56.
 #
 # The results are in OUT/<label>/<rate>.json (the --save-result --save-detailed file of
 # `vllm bench serve`), with the logs of the server and of the job. To make results/cuda_rtx3060.json:
 #   python3 bench/compare/summarize.py $OUT bench/compare/engines.json bench/compare/results/cuda_rtx3060.json
 #
 # The runs of results/cuda_rtx3060.json:
-#   SLOTS=28 run_cuda.sh tm-main tm-main-28
+#   SLOTS=56 run_cuda.sh tm-main tm-main-56
 #   run_cuda.sh tm-paged tm-paged-64
 #   run_cuda.sh vllm vllm
 #   run_cuda.sh mistralrs mistralrs
 #   CONCURRENCY=16 RATES="4 inf" run_cuda.sh <engine> <engine>-c16   (tm-main-c16, tm-paged-c16, vllm-c16, mistralrs-c16)
 #   SLOTS=64 CAPACITY=none run_cuda.sh tm-main tm-main-64-default
-#   SLOTS=64 run_cuda.sh tm-main tm-main-64   (fails at the start: 64 slots of 1280 rows do not fit)
+#   SLOTS=60 RATES=inf run_cuda.sh tm-main tm-main-60   (fails at the start: 60 slots of 1280 rows do not fit)
 #   SLOTS=32 run_cuda.sh mistralrs mistralrs-32
 #
 # The two Transmuter trees (no git checkout on the GPU machine):

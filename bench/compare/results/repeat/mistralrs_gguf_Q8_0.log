@@ -1,0 +1,7 @@
+SERVER_READY after 2.9 s (load, not in the runs)
+WARMUP: prompt_tokens=134 new_tokens=256 chunks=256 ttft_ms=68.6 decode_tok_s=73.7 total_ms=3530.7
+FIRST20_TEXT: '### The Printing Press and the Transformation of Europe Between 1450 and 165'
+TEXT: '### The Printing Press and the Transformation of Europe Between 1450 and 1650\n\nThe invention of the printing press by Johannes Gutenberg in the 14th century marked a revolutionary shift in the dissemination of knowledge. This invention not only revolutionized the production of books but also fundame'
+RUN 1: prompt_tokens=134 new_tokens=256 chunks=256 ttft_ms=64.8 decode_tok_s=69.5 total_ms=3732.2
+RUN 2: prompt_tokens=134 new_tokens=256 chunks=256 ttft_ms=64.8 decode_tok_s=81.6 total_ms=3191.7
+RUN 3: prompt_tokens=134 new_tokens=256 chunks=256 ttft_ms=69.2 decode_tok_s=64.3 total_ms=4034.7

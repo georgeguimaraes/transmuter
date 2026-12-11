@@ -50,7 +50,7 @@ def cuda_chart():
         ("tm-paged-64", "Transmuter, paged KV (PR #13)", 1),
         ("vllm", "vLLM", 3),
         ("mistralrs-32", "mistral.rs, 32 sequences", 4),
-        ("tm-main-28", "Transmuter, contiguous KV", 2),
+        ("tm-main-56", "Transmuter, contiguous KV", 2),
     ]
     values = {}
     for label, _, _ in series:

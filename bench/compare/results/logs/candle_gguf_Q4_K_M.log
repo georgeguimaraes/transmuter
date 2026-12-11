@@ -17,10 +17,10 @@ The printing press, invented by Johannes Gutenberg in the 15th century, revoluti
 
 The printing press, as described in this chapter, was a complex mechanical invention that involved several key technical components. At its core, the press was a series of wooden blocks, each designed to be pressed against a type of parchment, such as vellum or sheepskin, to create a single sheet of printed paper. The press was constructed with a wooden frame, a wooden frame
 
- 134 prompt tokens processed: 1194.85 token/s
- 255 tokens generated: 100.84 token/s
+ 134 prompt tokens processed: 1294.60 token/s
+ 255 tokens generated: 118.61 token/s
 FIRST20_IDS: [14374, 576, 50769, 8445, 323, 279, 35027, 315, 279, 18265, 4337, 271, 785, 18484, 3493, 11, 35492, 553, 54105, 51586]
-RUN 0: prompt_tokens=134 new_tokens=256 ttft_ms=112.1 prefill_tok_s=1194.8 decode_tok_s=100.4 total_ms=2651.0
+RUN 0: prompt_tokens=134 new_tokens=256 ttft_ms=103.5 prefill_tok_s=1294.6 decode_tok_s=118.0 total_ms=2264.6
 ### The Printing Press and the Birth of the Modern World
 
 The printing press, invented by Johannes Gutenberg in the 15th century, revolutionized the way information was disseminated across Europe. This invention, which allowed for the mass production of books, marked a turning point in the history of science and technology. Between 1450 and 1650, the printing press played a pivotal role in shaping the course of European history, enabling the spread of knowledge, the rise of literacy, and the eventual influence of science and religion. This chapter will explore the technical aspects of the press, the economic impact of early print shops, the spread of literacy, the effects on the Reformation, the growth of scientific journals, and the reactions of governments and the church, all while providing concrete examples of cities, printers, and famous books.
@@ -29,10 +29,10 @@ The printing press, invented by Johannes Gutenberg in the 15th century, revoluti
 
 The printing press, as described in this chapter, was a complex mechanical invention that involved several key technical components. At its core, the press was a series of wooden blocks, each designed to be pressed against a type of parchment, such as vellum or sheepskin, to create a single sheet of printed paper. The press was constructed with a wooden frame, a wooden frame
 
- 134 prompt tokens processed: 1501.48 token/s
- 255 tokens generated: 100.38 token/s
+ 134 prompt tokens processed: 1734.70 token/s
+ 255 tokens generated: 118.17 token/s
 FIRST20_IDS: [14374, 576, 50769, 8445, 323, 279, 35027, 315, 279, 18265, 4337, 271, 785, 18484, 3493, 11, 35492, 553, 54105, 51586]
-RUN 1: prompt_tokens=134 new_tokens=256 ttft_ms=89.2 prefill_tok_s=1501.5 decode_tok_s=100.0 total_ms=2638.6
+RUN 1: prompt_tokens=134 new_tokens=256 ttft_ms=77.2 prefill_tok_s=1734.7 decode_tok_s=117.7 total_ms=2244.0
 ### The Printing Press and the Birth of the Modern World
 
 The printing press, invented by Johannes Gutenberg in the 15th century, revolutionized the way information was disseminated across Europe. This invention, which allowed for the mass production of books, marked a turning point in the history of science and technology. Between 1450 and 1650, the printing press played a pivotal role in shaping the course of European history, enabling the spread of knowledge, the rise of literacy, and the eventual influence of science and religion. This chapter will explore the technical aspects of the press, the economic impact of early print shops, the spread of literacy, the effects on the Reformation, the growth of scientific journals, and the reactions of governments and the church, all while providing concrete examples of cities, printers, and famous books.
@@ -41,10 +41,10 @@ The printing press, invented by Johannes Gutenberg in the 15th century, revoluti
 
 The printing press, as described in this chapter, was a complex mechanical invention that involved several key technical components. At its core, the press was a series of wooden blocks, each designed to be pressed against a type of parchment, such as vellum or sheepskin, to create a single sheet of printed paper. The press was constructed with a wooden frame, a wooden frame
 
- 134 prompt tokens processed: 1520.76 token/s
- 255 tokens generated: 100.99 token/s
+ 134 prompt tokens processed: 1647.66 token/s
+ 255 tokens generated: 117.77 token/s
 FIRST20_IDS: [14374, 576, 50769, 8445, 323, 279, 35027, 315, 279, 18265, 4337, 271, 785, 18484, 3493, 11, 35492, 553, 54105, 51586]
-RUN 2: prompt_tokens=134 new_tokens=256 ttft_ms=88.1 prefill_tok_s=1520.8 decode_tok_s=100.6 total_ms=2622.7
+RUN 2: prompt_tokens=134 new_tokens=256 ttft_ms=81.3 prefill_tok_s=1647.7 decode_tok_s=117.2 total_ms=2256.4
 ### The Printing Press and the Birth of the Modern World
 
 The printing press, invented by Johannes Gutenberg in the 15th century, revolutionized the way information was disseminated across Europe. This invention, which allowed for the mass production of books, marked a turning point in the history of science and technology. Between 1450 and 1650, the printing press played a pivotal role in shaping the course of European history, enabling the spread of knowledge, the rise of literacy, and the eventual influence of science and religion. This chapter will explore the technical aspects of the press, the economic impact of early print shops, the spread of literacy, the effects on the Reformation, the growth of scientific journals, and the reactions of governments and the church, all while providing concrete examples of cities, printers, and famous books.
@@ -53,7 +53,7 @@ The printing press, invented by Johannes Gutenberg in the 15th century, revoluti
 
 The printing press, as described in this chapter, was a complex mechanical invention that involved several key technical components. At its core, the press was a series of wooden blocks, each designed to be pressed against a type of parchment, such as vellum or sheepskin, to create a single sheet of printed paper. The press was constructed with a wooden frame, a wooden frame
 
- 134 prompt tokens processed: 1542.32 token/s
- 255 tokens generated: 100.65 token/s
+ 134 prompt tokens processed: 1655.35 token/s
+ 255 tokens generated: 118.05 token/s
 FIRST20_IDS: [14374, 576, 50769, 8445, 323, 279, 35027, 315, 279, 18265, 4337, 271, 785, 18484, 3493, 11, 35492, 553, 54105, 51586]
-RUN 3: prompt_tokens=134 new_tokens=256 ttft_ms=86.9 prefill_tok_s=1542.3 decode_tok_s=100.3 total_ms=2630.4
+RUN 3: prompt_tokens=134 new_tokens=256 ttft_ms=80.9 prefill_tok_s=1655.4 decode_tok_s=117.6 total_ms=2249.8
