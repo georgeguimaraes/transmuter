@@ -1,5 +1,75 @@
 # Changelog
 
+## [3.1.0](https://github.com/georgeguimaraes/transmuter/compare/v3.0.0...v3.1.0) (2026-12-11)
+
+
+### Features
+
+* Add the image_buckets option to run the images of Qwen3-VL in buckets of patches ([fd53a68](https://github.com/georgeguimaraes/transmuter/commit/fd53a68e24227fe7c32fb6c10251d93367c2a65d))
+* Give the cuDNN workspace of the attention block as its second output ([2ce8f95](https://github.com/georgeguimaraes/transmuter/commit/2ce8f953439e0ad768fdac8f2a373309b4cfcf88))
+* Keep the recurrent state of hybrid decoders in generation ([ac01a47](https://github.com/georgeguimaraes/transmuter/commit/ac01a4717ffbba248a098c5da9b1cde40a5824c7))
+* Run each serving and ContinuousBatching process on its own EMLX command queue ([c2ebafb](https://github.com/georgeguimaraes/transmuter/commit/c2ebafbbc4c30c0667f884e9202d991f43b3eddf))
+
+
+### Bug Fixes
+
+* Compile without the optional dependencies again ([188a565](https://github.com/georgeguimaraes/transmuter/commit/188a5655645d9f61d21e6915891c34b267391fc5))
+* Decode the stream of a task with the decode of its result ([76d66bb](https://github.com/georgeguimaraes/transmuter/commit/76d66bb0e4c3c013269172e0997cd226a4bbb38f))
+* Dequantize each weight in one call and check the device memory of a load ([71458fd](https://github.com/georgeguimaraes/transmuter/commit/71458fde441ae676f8aa5bc768420451fde3d56a))
+* Free the slots and the example that compile_steps uses for the image features ([46d98ea](https://github.com/georgeguimaraes/transmuter/commit/46d98eadb5a9016f5eb127dd8ddbd2904e946a7c))
+* Grow the buffers of a server to its largest capacity at once above a growth limit ([8d9bd95](https://github.com/georgeguimaraes/transmuter/commit/8d9bd95ea48904e4492d83347544044cd8835d9f))
+* Keep the out-of-memory error of compile_steps on EXLA 1.2 ([55a7de3](https://github.com/georgeguimaraes/transmuter/commit/55a7de33bf6b2dda22fa3b262aa6ee3e1b9450dc))
+* Move serving outputs to the host at one boundary and compile on the caller queue ([880536c](https://github.com/georgeguimaraes/transmuter/commit/880536cf0889b64c8415973661febeb8da4b3113))
+* Read the rows of a table with GatherElements as a Gather at load ([16ca4fd](https://github.com/georgeguimaraes/transmuter/commit/16ca4fd8188beb6918723d6aec3f73b353b826b7))
+* Release the zero cache of the compile of the generation steps ([e4b0673](https://github.com/georgeguimaraes/transmuter/commit/e4b0673d31e79893b5fe309ce45a308d9a579c68))
+* Unroll the decode loops in the trace on EMLX so that packed weights stay quantized ([de1627f](https://github.com/georgeguimaraes/transmuter/commit/de1627f334196ebbf1832a21eaa962de7d1940e1))
+
+
+### Miscellaneous
+
+* **deps:** Bump amannn/action-semantic-pull-request ([#11](https://github.com/georgeguimaraes/transmuter/issues/11)) ([922eab5](https://github.com/georgeguimaraes/transmuter/commit/922eab5024cba9717bcb6118c25fda506dea5ab8))
+
+
+### Documentation
+
+* Add a guide with benchmarks against vLLM, mistral.rs, candle and Bumblebee ([a06ac9a](https://github.com/georgeguimaraes/transmuter/commit/a06ac9ada7bd8c2cf6d4f22adf3d22cfabe6e32f))
+* Give each topic one home in the guides ([5f90532](https://github.com/georgeguimaraes/transmuter/commit/5f905328a8866647267119272b0c9bc20affd58b))
+* Give the host memory of compiled functions on CUDA and two settings that decrease it ([0a750ae](https://github.com/georgeguimaraes/transmuter/commit/0a750ae802f1b0dbcfb6de57307150ccc9151baa))
+* Install Transmuter 3.0 from Hex in the notebooks ([f6d51ed](https://github.com/georgeguimaraes/transmuter/commit/f6d51ed4a18e14da95f594e824edbc58da29a8bc))
+* Keep two facts of the old audio sections of the pipelines guide ([80bd493](https://github.com/georgeguimaraes/transmuter/commit/80bd493f7895f2b39dc13528d5adec00ceed6610))
+* List all processors of image_text_to_text in the vision guide ([998910e](https://github.com/georgeguimaraes/transmuter/commit/998910ed9f1f999bca88db5fa1539bc59196fe56))
+* Make the README a short overview ([3a08c63](https://github.com/georgeguimaraes/transmuter/commit/3a08c632a09ef8f2bbb61ef0ba276880013000b9))
+* Move the coverage and the tested models to a new guide ([0a8c5e6](https://github.com/georgeguimaraes/transmuter/commit/0a8c5e6c44256a6af2eb8fced2c875ed3e8882f8))
+* Move the Kokoro note to the start of the text-to-speech section ([c64894c](https://github.com/georgeguimaraes/transmuter/commit/c64894c0ccfae48f050d71385f67ddbc11d9e03d))
+* Print the tables of tested models for the new guide ([df125b4](https://github.com/georgeguimaraes/transmuter/commit/df125b4147ebad39caac9b9de418130a5354ec7a))
+* Remove use_cache_branch from the static cache example of compile/3 ([aedddbc](https://github.com/georgeguimaraes/transmuter/commit/aedddbc2a8d01f39006296f01b377bcbe20c977e))
+* Show the error text of UnknownValueError as the exception gives it ([37e5d39](https://github.com/georgeguimaraes/transmuter/commit/37e5d39a526bddbe0da3e49812b92f6ac44385e5))
+* Split four long sentences of the refactor ([ce2a480](https://github.com/georgeguimaraes/transmuter/commit/ce2a480451cf8e54f3fa71aa14762377ce9f5fb5))
+* Tell that the tests download many models ([12918f3](https://github.com/georgeguimaraes/transmuter/commit/12918f34f72cdfd555cca47c92af1bb1d2abce55))
+* Tell that XLA changes some f32 divisions to a multiplication ([f1469a5](https://github.com/georgeguimaraes/transmuter/commit/f1469a5559aba8e7f5457e3e83dff3a264bfa902))
+* Tell which servings run Florence-2 and LLaVA in the vision guide ([8a113b8](https://github.com/georgeguimaraes/transmuter/commit/8a113b8b5c0c3a924632dbfc3e45d9244161cb47))
+* Use sentence case in the guide titles and order the guides for a new user ([befe875](https://github.com/georgeguimaraes/transmuter/commit/befe87542a2971b65d50cb4b6156dea56e455cb2))
+* Use the sentence-case guide titles in two moduledocs and keep the long-audio Whisper results ([ecb0b27](https://github.com/georgeguimaraes/transmuter/commit/ecb0b2719a266306d75c13454f512f234c5a6bc3))
+
+
+### Tests
+
+* Check that the decode steps write the KV cache in place on EMLX ([1c471e9](https://github.com/georgeguimaraes/transmuter/commit/1c471e9aeae27f82b355c99d31c4fb0804dcb891))
+* Count the dead device buffers on a host client of the test only ([bed7927](https://github.com/georgeguimaraes/transmuter/commit/bed792748c026a41faaf6048151a8fcf332001e0))
+* Make the random inputs of the GroupQueryAttention mask test on the backend under test ([31b44ff](https://github.com/georgeguimaraes/transmuter/commit/31b44ff9206358da2f0a7a75476ad7c29ad180cd))
+
+
+### Continuous Integration
+
+* Publish with clang and allow a publish of an existing tag ([be0e959](https://github.com/georgeguimaraes/transmuter/commit/be0e959c1829cb6c8bd2c6d815d60afac7fb0e7f))
+
+
+### Performance Improvements
+
+* Give the keys after the key lengths -inf in the MLX attention kernel ([c65fe89](https://github.com/georgeguimaraes/transmuter/commit/c65fe89150b8c4d305cb62626bcade4bd6e3e94f))
+* Make the zero binaries with the bit syntax ([eb00309](https://github.com/georgeguimaraes/transmuter/commit/eb00309eb7c2afdda668b69d7afc38164a7f8478))
+* Run the prompt of an idle group in as few steps as possible ([365f342](https://github.com/georgeguimaraes/transmuter/commit/365f342880cdede4115747efc5483df330d25150))
+
 ## [3.0.0](https://github.com/georgeguimaraes/transmuter/compare/v2.0.0...v3.0.0) (2026-12-01)
 
 
