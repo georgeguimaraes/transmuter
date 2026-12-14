@@ -4291,6 +4291,17 @@ defmodule Transmuter.Generation do
     {Tuple.insert_at(inner, 0, length(lists)), Enum.map(parts, &elem(&1, 1))}
   end
 
+  # The bit syntax writes a number of an integer type or of f32 or f64 without a tensor for
+  # each value, because a step writes hundreds of values.
+  defp scalar_binary(value, {:s, size}) when is_integer(value),
+    do: <<value::signed-native-size(size)>>
+
+  defp scalar_binary(value, {:u, size}) when is_integer(value),
+    do: <<value::unsigned-native-size(size)>>
+
+  defp scalar_binary(value, {:f, size}) when is_number(value) and size in [32, 64],
+    do: <<value::float-native-size(size)>>
+
   defp scalar_binary(value, type),
     do: Nx.to_binary(Nx.tensor(value, type: type, backend: Nx.BinaryBackend))
 
