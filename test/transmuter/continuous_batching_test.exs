@@ -135,7 +135,7 @@ defmodule Transmuter.ContinuousBatchingTest do
     names = [[:request, :start], [:request, :admit], [:request, :first_token], [:request, :stop]]
 
     {_result, events} =
-      events([[:step, :stop] | names], fn ->
+      events(server, [[:step, :stop] | names], fn ->
         stream = Task.async(fn -> Enum.join(ContinuousBatching.stream(server, @fox)) end)
         ContinuousBatching.run(server, "Once upon a time")
         Task.await(stream, :infinity)
@@ -224,7 +224,7 @@ defmodule Transmuter.ContinuousBatchingTest do
           end
         end
 
-        {_full, refused} = events([[:refuse]], full)
+        {_full, refused} = events(server, [[:refuse]], full)
         assert [{[:refuse], %{count: 1}, %{reason: :queue_full, max_queue: 1}}] = refused
         send(worker, {id, :go})
         :telemetry.detach(id)
@@ -232,7 +232,7 @@ defmodule Transmuter.ContinuousBatchingTest do
         full.()
 
         {killed_at, stops} =
-          events([[:request, :stop]], fn ->
+          events(server, [[:request, :stop]], fn ->
             Process.exit(streamer, :kill)
             killed_at = calls.()
 
@@ -362,7 +362,7 @@ defmodule Transmuter.ContinuousBatchingTest do
     assert_receive :chunk, 60_000
 
     {_raised, failed} =
-      events([[:request, :exception]], fn ->
+      events(server, [[:request, :exception]], fn ->
         assert_raise ArgumentError, ~r/need more than the 256 rows/, fn ->
           ContinuousBatching.run(server, String.duplicate(@fox, 10))
         end
@@ -1304,9 +1304,11 @@ defmodule Transmuter.ContinuousBatchingTest do
     end
   end
 
-  # The result of `fun` and the metadata of the steps that `server` started while it ran.
-  # The events of `names` under [:transmuter, :continuous_batching] that `fun` makes, in order.
-  defp events(names, fun) do
+  # The result of `fun` and the events of `names` under [:transmuter, :continuous_batching]
+  # that `server` emits while it runs, in order. The servers of other tests that run at the
+  # same time emit the same events, so only the events of the process of `server` count.
+  defp events(server, names, fun) do
+    pid = GenServer.whereis(server)
     parent = self()
     id = make_ref()
     events = for name <- names, do: [:transmuter, :continuous_batching | name]
@@ -1315,7 +1317,7 @@ defmodule Transmuter.ContinuousBatchingTest do
       id,
       events,
       fn [_, _ | name], measurements, metadata, _config ->
-        send(parent, {id, {name, measurements, metadata}})
+        if self() == pid, do: send(parent, {id, {name, measurements, metadata}})
       end,
       nil
     )
