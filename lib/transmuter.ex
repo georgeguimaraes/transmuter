@@ -1210,6 +1210,19 @@ defmodule Transmuter do
   def device_memory(_backend), do: {0, nil}
 
   @doc false
+  # Whether a call on `backend` with `async: true` returns before its computation ends: EXLA on
+  # a GPU client, from the EXLA version whose runs take the option (the arity 5 of the run).
+  # The host client and older versions of EXLA run each call to its end.
+  def async_runs?({EXLA.Backend, opts}) do
+    client = EXLA.Client.fetch!(opts[:client] || EXLA.Client.default_name())
+
+    client.platform in [:cuda, :rocm] and Code.ensure_loaded?(EXLA.NIF) and
+      function_exported?(EXLA.NIF, :run_io, 5)
+  end
+
+  def async_runs?(_backend), do: false
+
+  @doc false
   # Raises when the params of `bytes`, `largest` of them in one tensor, do not fit the limit of
   # the device of `backend` with the bytes already in use. The peak is that of the compile of a
   # step after the load: the params, and the copy of the largest weight that the autotuner of

@@ -194,6 +194,7 @@ defmodule Transmuter.ContinuousBatching do
       compile_steps: opts[:compile_steps],
       fixed_capacity?: opts[:capacity] != nil,
       costs: Costs.new(opts[:capacity_costs]),
+      moved?: false,
       device_memory: opts[:device_memory],
       prefix_slots: prefix_slots
     }
@@ -1056,16 +1057,22 @@ defmodule Transmuter.ContinuousBatching do
     do: Enum.sum(Enum.zip_with(group.state.lengths, group.done, &if(&2, do: 0, else: &1)))
 
   # The costs of the call: its moves, and the call itself when it only decodes. A call with a
-  # prompt part or a move does not show the time of a decode step.
+  # prompt part or a move does not show the time of a decode step. With pipelined steps (see
+  # "Pipelined steps" in Transmuter.Generation), a call reads the step that the call before it
+  # started, so it does not show that time when it reads no step or the call before it waited
+  # for the device in a move.
   defp costs(state = %{group: group}, metadata, live_keys, ms) do
     costs = Enum.reduce(group.moves, state.costs, &Costs.moved(&2, &1.rows, &1.ms))
 
+    decode? =
+      metadata.prompts == 0 and group.moves == [] and not (state.ctx.pipeline and state.moved?)
+
     costs =
-      if metadata.prompts == 0 and group.moves == [],
+      if decode? and group.steps != [],
         do: Costs.sample(costs, metadata.capacity, length(group.steps), live_keys, ms),
         else: costs
 
-    %{state | costs: costs, group: %{group | moves: []}}
+    %{state | costs: costs, moved?: group.moves != [], group: %{group | moves: []}}
   end
 
   defp step(state, admitted) do
@@ -1118,8 +1125,8 @@ defmodule Transmuter.ContinuousBatching do
   # The steps of the call, and the steps of the rows that had not ended before each step. A
   # row that ends in a step of the decode loop runs the later steps of the call without a token.
   defp loop_metadata(views, running) do
-    before = Enum.map(Enum.drop(views, -1), fn view -> Enum.count(view.done, &(not &1)) end)
-    %{steps: length(views), row_steps: running + Enum.sum(before)}
+    before = [running | Enum.map(views, fn view -> Enum.count(view.done, &(not &1)) end)]
+    %{steps: length(views), row_steps: before |> Enum.take(length(views)) |> Enum.sum()}
   end
 
   defp admissions(state) do

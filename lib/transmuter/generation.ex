@@ -113,6 +113,12 @@ defmodule Transmuter.Generation do
 
   `next/3` runs a loop only in a step where each running row takes its new token, with no part of a prompt left. It takes the largest loop of at most `k` steps, at most the new tokens that each running row has left, and at most the tokens of the newest row. So a row that reaches its budget frees its row at the end of the call, and a new row gets its first tokens in calls of 1, 2, 4 ... steps. A text stream gives a chunk only at the end of a word, so the first chunk of a stream does not wait for a long loop. A row that stops at an eos token runs the rest of the call.
 
+  ## Pipelined steps
+
+  With `async: true` in the `defn_options` of `compile/3`, an option of EXLA on a GPU client, a call returns when the device has the step in its queue. Then `next/3` starts a step of one token before the host reads the step before it, so the host prepares a step while the device runs the step before it. The new token of each row goes from the selection of the unread step to the inputs of the next step on the device. This applies to `:in_place` and `:append` without beams, to a decoder that takes `input_ids`, and to a step where each running row takes its new token. Without `async: true`, on the EXLA host client and with an EXLA version without the option, a call returns when the step ends, so generation does not pipeline the steps: they would only give each token one call later.
+
+  The host knows the lengths, the valid rows and the capacity after the last step that started, and the tokens of the last step that it read. A row that reaches its budget in the unread step takes no token in the next step. A row that ends at an eos token in the unread step takes one more token, which the host does not read. A step with a part of a prompt and a decode loop read the unread step first. When the read ends all rows of the group, the group frees the step that started. The first pipelined step of a group gives no tokens, and each later step gives the tokens of the step before it.
+
   ## Device memory
 
   A step makes large device tensors that die at the next step: the selection of the step, the present cache, and in `:append` the old buffers. The garbage collector of the BEAM does not see the size of a device buffer, so it frees them late, and a request of 24 tokens from a prompt with an image kept 13 GB of dead buffers on the EXLA CPU. So each step frees the tensors that it owns with `Nx.backend_deallocate/1`: the selection of the last step after it is read, the present after it is in the cache, and the old buffers of the cache and of the reorder of beam search. A compiler with donation, such as EXLA, writes the present of `:in_place` and `:append` into the buffers of the step before, and the free of a donated buffer does nothing. A present that shares a buffer with a kept tensor stays, as when a merged decoder gives a past back. The embeddings of a step are freed after its call, and when a group ends, generation frees its cache and the rest of its state. Generation never frees the tensors of the caller, such as the outputs of an encoder or the image features.
@@ -1280,6 +1286,29 @@ defmodule Transmuter.Generation do
     |> Map.put(:widen, GraphBreaks.jit(&widen_rows/2, defn_options))
     |> Map.put(:prefix_in, GraphBreaks.jit(&prefix_in/3, defn_options))
     |> Map.put(:prefix_out, GraphBreaks.jit(&prefix_out/3, defn_options))
+    |> pipeline(defn_options)
+  end
+
+  # Pipelined steps (see "Pipelined steps") need a call that returns before its step ends, a
+  # decoder that takes the tokens in input_ids, and the steps of a group without beams in a
+  # cache of buffers.
+  defp pipeline(ctx, defn_options) do
+    case ctx.model.input_types["input_ids"] do
+      {type, _dims} when ctx.mode in [:in_place, :append] and ctx.num_beams == 1 ->
+        feed = GraphBreaks.jit(&feed(&1, &2, type), defn_options)
+        pipeline = defn_options[:async] == true and Transmuter.async_runs?(ctx.backend)
+        Map.merge(ctx, %{pipeline: pipeline, feed: feed})
+
+      _other ->
+        Map.merge(ctx, %{pipeline: false, feed: nil})
+    end
+  end
+
+  # The token inputs of a step from the unread selection of the step before it: the new token
+  # of each row in input_ids, and in the tokens of the selection for the rows that take it.
+  defp feed(selected, taking, type) do
+    token = selected[[.., 0]]
+    {Nx.as_type(Nx.new_axis(token, 1), type), Nx.select(taking, token, -1)}
   end
 
   # The decode loops: for each count of loop_steps/1, that many steps of width 1 in one call,
@@ -1899,7 +1928,8 @@ defmodule Transmuter.Generation do
       scores: List.duplicate(0.0, rows),
       beams: List.duplicate(nil, div(rows, ctx.num_beams)),
       steps: [],
-      moves: []
+      moves: [],
+      unread: nil
     }
   end
 
@@ -1990,11 +2020,99 @@ defmodule Transmuter.Generation do
   # tokens that each running row has left, and up to the tokens of the newest row. So no row
   # reaches its budget before the last step of the call, and its row of the group is free at
   # the end of that step.
+  #
+  # With pipelined steps (see "Pipelined steps"), a step of one token of a group where each
+  # running row takes its new token starts before the host reads the step before it.
   def next(ctx, group, steps \\ 1) do
-    case loop_count(ctx, group, steps) do
-      nil -> select(ctx, advance(ctx, group))
-      k -> next_steps(ctx, group, k)
+    if ctx.pipeline and steps == 1 and decoding?(group) do
+      pipelined(ctx, group)
+    else
+      {views, group} = read_unread(ctx, group)
+
+      group =
+        cond do
+          views != [] and Enum.all?(group.done) -> %{group | steps: []}
+          k = loop_count(ctx, group, steps) -> next_steps(ctx, group, k)
+          true -> select(ctx, advance(ctx, group))
+        end
+
+      %{group | steps: views ++ group.steps}
     end
+  end
+
+  # Starts the next step and then reads the step before it, if the host has not read it. The
+  # host knows the geometry of the device after the last step that started: the lengths, the
+  # valid rows and the capacity. The new tokens, the rows that ended and the tokens of each row
+  # are those of the last step that it read. A row takes a token in the step that starts when it
+  # took one in the unread step, has not ended, and does not reach its budget with the unread
+  # token. A row that ends at an eos token in the unread step takes a token in this step too,
+  # and the read of the next call drops it.
+  defp pipelined(ctx, group) do
+    {launch, taking, fed} = launch(ctx, group)
+
+    group =
+      if Enum.any?(taking) do
+        launched = advance(ctx, launch, fed)
+        release(Map.values(fed), [])
+        state = %{launched.state | selected: nil}
+
+        {views, group} =
+          read_unread(ctx, %{launched | new: group.new, done: group.done, state: state})
+
+        %{group | unread: {launched.state.selected, taking}, steps: views}
+      else
+        {views, group} = read_unread(ctx, group)
+        %{group | steps: views}
+      end
+
+    # A group whose rows all ended does not read the step that started.
+    if Enum.all?(group.done), do: drop_unread(group), else: group
+  end
+
+  # The group of the step that starts, the rows that take a token in it, and its token inputs
+  # from the device. Without an unread step, the step takes the new tokens of the host.
+  defp launch(_ctx, group = %{unread: nil}),
+    do: {group, Enum.zip_with(group.new, group.done, &(&1 != nil and not &2)), %{}}
+
+  defp launch(ctx, group = %{unread: {selected, _took}}) do
+    taking =
+      Enum.zip_with([unread_rows(group), group.ids, group.budgets], fn [took?, ids, budget] ->
+        took? and length(ids) + 1 < budget
+      end)
+
+    mask = host_tensor(runs(Enum.map(taking, &if(&1, do: 1, else: 0))), :u8)
+    {ids, tokens} = ctx.feed.(selected, mask)
+    launch = %{group | new: Enum.map(taking, &if(&1, do: 0)), done: Enum.map(taking, &(not &1))}
+    {launch, taking, %{"input_ids" => ids, @tokens => tokens}}
+  end
+
+  # The rows that take a token in the unread step and have not ended. Their lengths count the
+  # token, and their ids do not have it yet.
+  defp unread_rows(group = %{unread: {_selected, took}}),
+    do: Enum.zip_with(took, group.done, &(&1 and not &2))
+
+  defp unread_rows(group), do: Enum.map(group.done, fn _done? -> false end)
+
+  # The new tokens that each row has left after the steps that started.
+  defp remaining(group, unread) do
+    Enum.zip_with([group.done, group.budgets, group.ids, unread], fn [done?, budget, ids, took?] ->
+      if done?, do: 0, else: budget - length(ids) - if(took?, do: 1, else: 0)
+    end)
+  end
+
+  defp read_unread(_ctx, group = %{unread: nil}), do: {[], group}
+
+  defp read_unread(ctx, group = %{unread: {selected, _taking}}) do
+    group = select_rows(ctx, %{group | unread: nil}, Nx.to_list(selected))
+    release([selected], [])
+    {group.steps, group}
+  end
+
+  defp drop_unread(group = %{unread: nil}), do: group
+
+  defp drop_unread(group = %{unread: {selected, _taking}}) do
+    release([selected], [])
+    %{group | unread: nil}
   end
 
   defp loop_count(%{run_steps: loops}, group, steps) when steps > 1 and loops != nil do
@@ -2574,15 +2692,13 @@ defmodule Transmuter.Generation do
         List.replace_at(left, request.row, Enum.drop(request.prompt, prefix_size(request)))
       end)
 
+    unread = unread_rows(group)
     group = %{reset_rows(group, requests) | left: left}
 
     lengths =
       Enum.reduce(requests, group.state.lengths, &List.replace_at(&2, &1.row, prefix_size(&1)))
 
-    remaining =
-      Enum.zip_with([group.done, group.budgets, group.ids], fn [done?, budget, ids] ->
-        if done?, do: 0, else: budget - length(ids)
-      end)
+    remaining = remaining(group, unread)
 
     rows_written(ctx, %{
       left: group.left,
@@ -3103,7 +3219,8 @@ defmodule Transmuter.Generation do
   # Frees the device tensors that the group owns when it ends: its cache, its last selection
   # and selection state, its masks and its keys.
   def finish(group = %{state: state}) do
-    own = [state.selected, state.seen, state.history, state.count, state.prompt_count]
+    unread = with {selected, _taking} <- group.unread, do: selected
+    own = [unread, state.selected, state.seen, state.history, state.count, state.prompt_count]
     own = [group.keys, state.budget | own] ++ Map.values(state.cache)
     release(own ++ Map.values(group.masks), [])
     group
@@ -3411,11 +3528,11 @@ defmodule Transmuter.Generation do
   # The step of the new tokens gives the selection for the remaining tokens. In :in_place, a
   # row that ended loses its valid rows, so it writes the padding of the step from its first
   # row and needs no rows of the buffers. In :append, a compaction drops it.
-  defp advance(ctx, group) do
+  defp advance(ctx, group, fed \\ %{}) do
     group = fit_next(ctx, group)
     {parts, left, shape} = next_parts(ctx, group)
     group = %{group | left: left}
-    state = step(ctx, group.state, parts, selection(ctx, group), shape)
+    state = step(ctx, group.state, parts, Map.merge(selection(ctx, group), fed), shape)
 
     # The image features stay until the last part of a prompt has run.
     state = if Enum.all?(left, &(&1 == [])), do: %{state | features: nil}, else: state
@@ -3855,6 +3972,8 @@ defmodule Transmuter.Generation do
   @doc false
   def move(ctx, group, capacity) do
     from = group.state.capacity
+    # An unread step can still run, and its time is not part of the move.
+    if group.unread, do: Nx.to_binary(group.state.history, limit: 1)
     start = System.monotonic_time()
 
     group =
@@ -3987,10 +4106,15 @@ defmodule Transmuter.Generation do
   # until the last row ends.
   defp steps_below(group, capacity) do
     rows =
-      for {rows, left, done?, budget, ids} <-
-            Enum.zip([group.state.lengths, group.left, group.done, group.budgets, group.ids]),
+      for {rows, left, done?, remaining} <-
+            Enum.zip([
+              group.state.lengths,
+              group.left,
+              group.done,
+              remaining(group, unread_rows(group))
+            ]),
           not done?,
-          do: {rows + length(left), budget - length(ids)}
+          do: {rows + length(left), remaining}
 
     passing = for {rows, remaining} <- rows, rows + remaining > capacity, do: capacity - rows
     Enum.min(passing, fn -> Enum.max(Enum.map(rows, &elem(&1, 1)), fn -> 0 end) end)

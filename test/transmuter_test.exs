@@ -1013,6 +1013,12 @@ defmodule TransmuterTest.EXLACacheTest do
 
   module_needs(:exla)
 
+  # The host client runs each call to its end, also with async: true, so generation does not
+  # pipeline its steps there.
+  test "a call on the EXLA host client does not return before its computation ends" do
+    refute Transmuter.async_runs?({EXLA.Backend, client: :host})
+  end
+
   test "EXLA keeps no compiled segment after the process that compiled it exits" do
     backend = Transmuter.TestBackend.backend()
 

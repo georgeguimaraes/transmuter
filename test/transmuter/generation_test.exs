@@ -1304,6 +1304,91 @@ defmodule Transmuter.GenerationTest do
     end
   end
 
+  # Pipelined steps run the program of one step for each call, so they give the same tokens and
+  # log-probabilities. One row ends at an eos token and the other rows at their budgets, also a
+  # row whose prompt and budget fill the largest capacity, which has no room for a step after
+  # its budget. The repetition penalty reads the new tokens of each step, which come from the
+  # device. A request that joins while a step is unread gets its first token from the read of
+  # that step, and the rows that its admission needs count the token of the unread step once.
+  # Decode loops read the unread step before they run.
+  @tag ci_partition: 10
+  test "pipelined steps give the tokens and log-probabilities of unpipelined steps" do
+    sources = [
+      {{:hf, "onnx-community/SmolLM2-135M-Instruct-ONNX"}, :append},
+      {{:hf, "HuggingFaceTB/SmolLM2-135M-Instruct"}, :in_place}
+    ]
+
+    for {source, mode} <- sources,
+        opts = [outputs: &Generation.outputs/1, variant: :fp32] ++ @opts,
+        {repo, model, tokenizer} = Transmuter.Serving.load!(source, opts, :fp32),
+        strategy <- [:greedy, :sampling] do
+      [fox, story, rainbow] =
+        for text <- [@fox, "Once upon a time", "Explain how a rainbow forms."] do
+          {:ok, encoding} = Tokenizers.Tokenizer.encode(tokenizer.native, text)
+          Transmuter.Tokenizer.ids(tokenizer, encoding)
+        end
+
+      compile = fn config, pipeline?, opts ->
+        repo = %{repo | generation_config: config}
+        {capacity, opts} = Keyword.pop(opts, :max_capacity)
+
+        base = [
+          strategy: strategy,
+          max_new_tokens: 10,
+          token_logprobs: true,
+          repetition_penalty: 1.3
+        ]
+
+        ctx = Generation.context(repo, model, Keyword.merge(base, opts))
+        assert ctx.mode == mode
+        ctx = %{ctx | max_capacity: capacity || ctx.max_capacity}
+        %{Generation.compile(ctx, 3, @opts[:defn_options]) | pipeline: pipeline?}
+      end
+
+      prompts = [fox, story, rainbow]
+
+      [_fox, tokens, _rainbow] =
+        Generation.generate(compile.(%{}, false, []), prompts, [7, 11, 13])
+
+      config = %{"eos_token_id" => tokens |> Enum.map(&hd/1) |> Enum.at(5)}
+      steps = Generation.generate(compile.(config, false, []), prompts, [7, 11, 13])
+      assert Generation.generate(compile.(config, true, []), prompts, [7, 11, 13]) == steps
+      assert Enum.any?(steps, &(length(&1) < 10))
+
+      # The last token of a row is not written, so a row whose prompt and budget fill the
+      # largest capacity runs to its budget.
+      tight = [max_capacity: 64, max_new_tokens: 65 - length(fox)]
+      none = %{"eos_token_id" => -1}
+      [alone] = Generation.generate(compile.(none, false, tight), [fox], [7])
+      assert length(alone) == 65 - length(fox)
+      assert Generation.generate(compile.(none, true, tight), [fox], [7]) == [alone]
+
+      # The rows join while a step is unread, and run in decode loops and in single steps.
+      for opts <- [[], [decode_steps: 4]] do
+        joined =
+          for pipeline? <- [false, true] do
+            ctx = compile.(config, pipeline?, opts)
+            request = &%{row: &1, prompt: &2, seed: &1, budget: &3}
+            group = Generation.admit(ctx, Generation.open(ctx, 3), [request.(0, fox, 10)])
+            group = Enum.reduce(1..4, group, fn _step, group -> Generation.next(ctx, group) end)
+            needed = Generation.rows_needed(ctx, group, [request.(1, rainbow, 6)])
+            group = Generation.admit(ctx, group, [request.(1, rainbow, 6)])
+
+            group =
+              Enum.reduce([1, 1, 4, 1, 4], group, fn steps, group ->
+                if Enum.all?(group.done), do: group, else: Generation.next(ctx, group, steps)
+              end)
+
+            group = run_until(ctx, group, &Enum.all?(&1.done))
+            Generation.finish(group)
+            {needed, row_tokens(group, 0), row_tokens(group, 1)}
+          end
+
+        assert [same, same] = joined
+      end
+    end
+  end
+
   # A decoder that takes inputs_embeds runs the nodes of its embedding model in the decode
   # loop, before its own nodes. The rows of different prompt lengths give the tokens and the
   # log-probabilities of one step for each call.
