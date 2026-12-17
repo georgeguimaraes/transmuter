@@ -22,6 +22,7 @@ defmodule Transmuter.Fusion do
 
   A subgraph matches only when the replacement computes the same function:
 
+    * RMSNorm can omit a cast to float32 before the weight if the input to the normalization already has a cast to float32.
     * The exponent is 2, the numerator of `1 / sqrt` is 1, and eps and a `Mul` scale are constants with one value. A `Div` by a value that is not a constant becomes the divisor input of `AttentionCore`, which reads it when the graph runs.
     * A division of q by a positive scalar can supply the attention scale. A mask can broadcast directly or through `Expand(mask, Shape(scores))`.
     * The fill of the `Where` is a constant of at most -1.0e4, so the hidden keys get no weight. A `Where` before a constant scale has a fill that is at most -1.0e4 after the scale.
@@ -144,13 +145,30 @@ defmodule Transmuter.Fusion do
   defp rms_norm(ctx, mul) do
     Enum.find_value(orders(mul.input), fn [y, weight] ->
       with true <- vector?(ctx, weight),
-           {x, sqrt, scaled} <- quotient(ctx, y),
+           {x, sqrt, scaled} <- rms_quotient(ctx, y),
            {^x, eps, square} <- mean_square(ctx, sqrt) do
         {fused(mul, "SimplifiedLayerNormalization", [x, weight], eps), [mul | scaled ++ square]}
       else
         _ -> nil
       end
     end)
+  end
+
+  defp rms_quotient(ctx, y) do
+    case op(ctx, y, "Cast") do
+      nil ->
+        quotient(ctx, y)
+
+      cast ->
+        with 1 <- Ops.attr(cast, "to"),
+             {x, sqrt, nodes} <- quotient(ctx, hd(cast.input)),
+             input = %{} <- op(ctx, x, "Cast"),
+             1 <- Ops.attr(input, "to") do
+          {x, sqrt, [cast | nodes]}
+        else
+          _ -> nil
+        end
+    end
   end
 
   defp layer_norm(ctx, add) do

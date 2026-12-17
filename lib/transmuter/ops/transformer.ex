@@ -298,10 +298,35 @@ defmodule Transmuter.Ops.Transformer do
          same_shape?(scores_shape(q, k), [split, merge]) do
       {q4, masks} = core_mask(q4, mask, keep)
       opts = Map.merge(masks, %{scale: scale, softcap: 0.0, causal: false})
-      out = attend(q4, Nx.transpose(k4, axes: [0, 1, 3, 2]), v4, opts)
+      {kt, values} = compact_kv(k4, v4)
+      out = attend(q4, kt, values, opts)
       if batched?, do: Nx.squeeze(out, axes: [0]), else: out
     else
       plain_core(node, [q, k, v, mask, keep, divisor, split, merge], scale, opset)
+    end
+  end
+
+  # The key operand of the first dot is transposed. Keep the compact heads
+  # only when both operands repeat each head the same number of times.
+  defp compact_kv(k, v) do
+    with %Expr{op: :transpose, args: [keys, [0, 1, 3, 2]]} <- k.data,
+         {n, keys} <- compact_heads(keys),
+         {^n, values} <- compact_heads(v) do
+      {keys, values}
+    else
+      _ -> {Nx.transpose(k, axes: [0, 1, 3, 2]), v}
+    end
+  end
+
+  defp compact_heads(t) do
+    with %Expr{op: :reshape, args: [expanded]} <- t.data,
+         %Expr{op: :broadcast, args: [source, {b, n, group, s, d}, [0, 1, 2, 3, 4]]} <-
+           expanded.data,
+         {^b, ^n, 1, ^s, ^d} <- Nx.shape(source),
+         true <- Nx.shape(t) == {b, n * group, s, d} do
+      {n, Nx.reshape(source, {b, n, s, d})}
+    else
+      _ -> nil
     end
   end
 

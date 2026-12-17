@@ -1,6 +1,8 @@
 defmodule Transmuter.FusionTest do
   use ExUnit.Case, async: true
 
+  alias Transmuter.Ops.Transformer
+
   alias Transmuter.Onnx.{
     AttributeProto,
     GraphProto,
@@ -45,6 +47,30 @@ defmodule Transmuter.FusionTest do
       model = write(dir, rms_norm(divide), @rms_constants, ["x"], ["y"])
       assert ops(model) == ["SimplifiedLayerNormalization"]
       assert_same_outputs(model, %{"x" => @x})
+    end
+  end
+
+  test "RMSNorm keeps the input cast and skips only a redundant float32 cast", %{tmp_dir: dir} do
+    for {before_type, after_type} <- [{1, 1}, {10, 1}, {1, 10}] do
+      nodes = [
+        node("Cast", ["input"], ["x"], to: before_type),
+        node("Pow", ["x", "two"], ["square"]),
+        node("ReduceMean", ["square"], ["mean"], axes: [-1]),
+        node("Add", ["mean", "eps"], ["var"]),
+        node("Sqrt", ["var"], ["sqrt"]),
+        node("Div", ["x", "sqrt"], ["normed"]),
+        node("Cast", ["normed"], ["cast"], to: after_type),
+        node("Mul", ["cast", "w"], ["y"])
+      ]
+
+      path = write(dir, nodes, @rms_constants, ["input"], ["y"])
+
+      if before_type == 1 and after_type == 1 do
+        assert ops(path) == ["Cast", "SimplifiedLayerNormalization"]
+        assert_same_outputs(path, %{"input" => Nx.as_type(@x, :f16)})
+      else
+        refute "SimplifiedLayerNormalization" in ops(path)
+      end
     end
   end
 
@@ -136,6 +162,47 @@ defmodule Transmuter.FusionTest do
     mask = Nx.iota({6, 1, 5}) |> Nx.remainder(4) |> Nx.equal(3) |> Nx.multiply(-1.0e9)
 
     assert_same_outputs(model, %{"q" => q, "k" => k, "v" => v, "mask" => mask})
+  end
+
+  test "attention removes adjacent head repeats only when keys and values have the same grouping" do
+    core = node("AttentionCore", ["q", "kt", "v"], ["y"], axis: -1)
+
+    core = %{
+      core
+      | attribute: [%AttributeProto{name: "scale", type: :FLOAT, f: 0.125} | core.attribute]
+    }
+
+    {q, key} = Nx.Random.normal(Nx.Random.key(15), shape: {2, 6, 3, 64})
+    {k, key} = Nx.Random.normal(key, shape: {2, 2, 5, 64})
+    {v, _} = Nx.Random.normal(key, shape: {2, 2, 5, 64})
+
+    for axis <- [2, 1] do
+      fun = fn q, k, v ->
+        repeat = fn x, axis ->
+          x
+          |> Nx.new_axis(axis)
+          |> Nx.broadcast(Tuple.insert_at(Nx.shape(x), axis, 3))
+          |> Nx.reshape({2, 6, 5, 64})
+        end
+
+        kt = Nx.transpose(repeat.(k, 2), axes: [0, 1, 3, 2])
+        [out] = Transformer.apply(core, [q, kt, repeat.(v, axis)], 17)
+        out
+      end
+
+      # The eager reference always uses all six heads.
+      args = [q, k, v]
+      expected = apply(fun, args)
+      expr = Nx.Defn.debug_expr_apply(fun, args)
+      [block, 0] = expr.data.args
+      [_, [_, keys, values], _, _] = block.data.args
+      heads = if axis == 2, do: 2, else: 6
+      assert Nx.axis_size(keys, 1) == heads
+      assert Nx.axis_size(values, 1) == heads
+      device = Enum.map(args, &Nx.backend_transfer(&1, Transmuter.TestBackend.backend()))
+      actual = Nx.Defn.jit_apply(fun, device, Transmuter.TestBackend.compiler_opts())
+      assert_close(%{"y" => actual}, %{"y" => expected})
+    end
   end
 
   # The Whisper exports of Xenova reshape the probabilities to 4-D heads and back. A pair
