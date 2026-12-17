@@ -117,6 +117,26 @@ A model loaded with `backend: {EXLA.Backend, client: :cuda}` dequantizes its `Ma
 
 The load takes 4.6 s instead of 2.0 s, and the peak allocation of EXLA during the load is 7.7 GB.
 
+#### GPU memory for continuous batching
+
+Start with the EXLA defaults. The CUDA client reserves 90% of GPU memory when it starts (`preallocate: true`, `memory_fraction: 0.9`). On a dedicated GPU, a larger pool can help if the KV cache leaves too little room for temporary buffers during prefill.
+
+For example, on a 12 GB RTX 3060, we used a 92% pool for Qwen3-0.6B in FP16 with XLA 0.12. All 64 slots processed 1,024 prompt tokens and generated 256 tokens each. This run also used smaller prefill steps. We did not measure the minimum fraction.
+
+To use the same pool size, set the CUDA client options in `config/runtime.exs` before the client starts. Keep the entries for any other clients that your application uses.
+
+```elixir
+import Config
+
+config :exla, :clients,
+  cuda: [platform: :cuda, preallocate: true, memory_fraction: 0.92],
+  host: [platform: :host]
+```
+
+Restart the application after you change the settings. The pool applies to all models that use this CUDA client. The `:device_memory` option of `Transmuter.ContinuousBatching` sets the server budget in bytes. Increasing that budget does not enlarge the EXLA pool.
+
+On a shared GPU, leave room for other processes. Reduce `:slots` to use less cache memory per server. Set `preallocate: false` to let the pool grow on demand up to its limit.
+
 #### Persistent compilation cache with EXLA
 
 EXLA can load compiled programs from disk when you restart the VM. Set `:cache` in `:defn_options` to a file prefix in a private directory.

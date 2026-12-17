@@ -243,6 +243,8 @@ The table shows 48 requests with greedy selection and up to 256 new tokens, with
 
 All rows of a group have the KV cache of its longest row, so the device memory sets the largest `:capacity` that the server can keep. Without `:capacity`, the server takes the largest capacity up to 4096 rows that fits `:device_memory`, and it logs the capacity that it takes. Without `:device_memory`, the server takes the limit of the allocator that EXLA reports on CUDA. For Qwen3-0.6B q4 with 8 slots on an RTX 3060, `device_memory: trunc(10.6 * 2 ** 30)` gives 2048 rows. The EXLA host client and EMLX report no limit, so without `:device_memory` and `:capacity` the capacity is 4096, and with `compile_steps: true` the start fails with an `ArgumentError` that gives the bytes. See "Device memory" in `Transmuter.ContinuousBatching`.
 
+If the CUDA server runs out of memory during startup or prefill, see [GPU memory for continuous batching](backends_and_performance.md#gpu-memory-for-continuous-batching).
+
 #### Beam search
 
 Set `:num_beams` to keep the best `n` sequences at each step and return the best one at the end:
