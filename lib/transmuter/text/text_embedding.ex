@@ -27,16 +27,33 @@ defmodule Transmuter.Text.TextEmbedding do
 
     pool = opts[:output_pool]
     processor = opts[:embedding_processor]
+    defn_options = opts[:defn_options]
+
+    embedding = fn outputs, inputs -> pool(outputs[output], pool, inputs["attention_mask"]) end
+
+    # A decoder with a cache replaces the tokenizer mask with ones in prompt_inputs/3.
+    # Pooling needs the original mask. Keep normalization eager for FP32 rounding.
+    {opts, embedding} =
+      if pool != nil and "attention_mask" in model.inputs and
+           Transmuter.Generation.cache_inputs(model) == [] and is_nil(defn_options[:tail]) and
+           Transmuter.GraphBreaks.compiler(defn_options) == EMLX do
+        tail =
+          {{:embedding, output, pool},
+           fn outputs, inputs ->
+             %{embedding: embedding.(outputs, inputs)}
+           end}
+
+        {put_in(opts[:defn_options][:tail], tail), fn outputs, _inputs -> outputs.embedding end}
+      else
+        {opts, embedding}
+      end
 
     Serving.text(
       repo,
       model,
       tokenizer,
       opts,
-      fn outputs, inputs ->
-        hidden = outputs[output]
-        %{embedding: hidden |> pool(pool, inputs["attention_mask"]) |> process(processor)}
-      end,
+      fn outputs, inputs -> %{embedding: process(embedding.(outputs, inputs), processor)} end,
       fn [%{embedding: embedding}], _items -> %{embedding: embedding} end
     )
   end

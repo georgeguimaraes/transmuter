@@ -239,7 +239,7 @@ defmodule Transmuter.Generation do
       mode: mode,
       embed: opts[:embed],
       image_token: opts[:image_token],
-      cache: Enum.filter(model.inputs, &String.starts_with?(&1, "past_key_values.")),
+      cache: cache_inputs(model),
       states: states(model),
       query_heads: query_heads(model, repo.config),
       matmul_bytes: matmul_bytes(model, vocab(model, repo.config)),
@@ -499,13 +499,17 @@ defmodule Transmuter.Generation do
     }
   end
 
+  @doc false
+  def cache_inputs(model),
+    do: Enum.filter(model.inputs, &String.starts_with?(&1, "past_key_values."))
+
   @doc """
   Returns the inputs of a decoder, other than `input_ids`, for one step over `batch_size` rows of `length` tokens with an empty cache, and the static inputs of that step. A task that runs a decoder once over padded text, such as an embedding, gives these inputs with the tokens. A model without a cache has none, so the result is two empty maps.
 
   The cache has length 0 and `use_cache_branch` is 0, as in the first step of transformers.js. Each row has the positions from 0. The attention mask counts all tokens, also the padding tokens after the text, as in generation. The decoder is causal, so the tokens of the text do not see the padding tokens.
   """
   def prompt_inputs(model, batch_size, length) do
-    case Enum.filter(model.inputs, &String.starts_with?(&1, "past_key_values.")) do
+    case cache_inputs(model) do
       [] ->
         {%{}, %{}}
 
@@ -739,7 +743,7 @@ defmodule Transmuter.Generation do
            (@inputs ++
               given ++
               states(model) ++
-              Enum.filter(model.inputs, &String.starts_with?(&1, "past_key_values."))) do
+              cache_inputs(model)) do
       [] ->
         :ok
 
@@ -920,7 +924,7 @@ defmodule Transmuter.Generation do
     gqas = Enum.filter(model.nodes, &(&1.op_type == "GroupQueryAttention"))
     by_length = Enum.reject(gqas, &reads_values?(model, Enum.at(&1.input, 5), "attention_mask"))
     # The walk of MergedDecoder gave the other readers of the past the position offset.
-    past = Enum.filter(model.inputs, &String.starts_with?(&1, "past_key_values."))
+    past = cache_inputs(model)
     past = if @position_offset in model.inputs, do: [], else: past
     cache = MapSet.new(past ++ Enum.flat_map(gqas, &Enum.drop(&1.output, 1)))
     reads_cache? = &Enum.any?(Transmuter.dependencies(&1), fn name -> name in cache end)
@@ -4382,7 +4386,7 @@ defmodule Transmuter.Generation do
   defp buffers(model) do
     if @position_offset in model.inputs,
       do: MergedDecoder.buffers(model),
-      else: Enum.filter(model.inputs, &String.starts_with?(&1, "past_key_values."))
+      else: cache_inputs(model)
   end
 
   # A merged decoder has a branch without cache and a branch with cache (use_cache_branch).
