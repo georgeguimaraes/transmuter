@@ -769,7 +769,8 @@ defmodule Transmuter.Serving do
           defn_options |> Keyword.delete(:batch_keys) |> Keyword.pop(:hooks, %{})
 
         run = init.(defn_options)
-        ctx = Generation.compile(ctx, batch_size, defn_options)
+        delivery = if stream?, do: :incremental, else: :batch
+        ctx = Generation.compile(ctx, batch_size, defn_options, delivery)
 
         # With Nx.Serving.run/2 the batch runs in the caller, so the flags go back after it.
         fn batch ->

@@ -109,11 +109,15 @@ defmodule Transmuter.Generation do
 
   ## Decode loops
 
-  With `decode_steps: k` above 1 in the options of `context/4`, `compile/3` also compiles decode loops for `:in_place` and `:append` with greedy selection or sampling, without beams. A loop runs the decoder and the selection for 2, 4 ... up to `k` steps in one call, in a while loop with a static trip count (the `:repeat` option of `Transmuter.compile/3`). So the cost of a call on the host and in the launch of the program comes once for these steps. `:grow` has no loops, because its cache grows in each step, and the carry of a while loop keeps its shape. A decoder with `:embed` runs the nodes of the embedding model in the loop, before its own nodes.
+  Set `decode_steps: k` above 1 to run up to `k` decode steps in one compiled call. The loop supports greedy selection and sampling with `:in_place` and `:append` caches without beams. Each call runs the decoder and token selection with a fixed iteration count (see `:repeat` in `Transmuter.compile/3`). The host launches the program once for these steps. A loop requires a fixed cache shape, so `:grow` uses individual steps. A decoder with `:embed` runs the embedding model before its own nodes in each iteration.
 
   In the loop, each step makes the inputs of the next step on the device: the new token, the attention mask, the positions and the position offset come from the length of each row, and in `:append` the write offset moves by one row. A row stops at an eos token or when it has no new tokens left. A row that stopped still runs in the later steps of the call: it writes no token, and its length does not move. The call gives the selection of each step, with -1 for a row that stopped in an earlier step, and the host reads the steps in order, with the work of one step for each of them. On the EXLA host, the loops give the same tokens and log-probabilities as one step for each call. On CUDA in fp16, the loop is another compiled program, so its log-probabilities can move slightly, as with any change of the program: up to 0.013 at 256 tokens for Qwen3-0.6B. So a near tie can give another token.
 
-  `next/3` runs a loop only in a step where each running row takes its new token, with no part of a prompt left. It takes the largest loop of at most `k` steps, at most the new tokens that each running row has left, and at most the tokens of the newest row. So a row that reaches its budget frees its row at the end of the call, and a new row gets its first tokens in calls of 1, 2, 4 ... steps. A text stream gives a chunk only at the end of a word, so the first chunk of a stream does not wait for a long loop. A row that stops at an eos token runs the rest of the call.
+  `next/3` runs a loop only after all running rows finish their prompts. It selects the largest available loop that fits the requested step count and the remaining budget of each running row. A row that reaches its budget becomes free at the end of the call. A row that encounters an EOS token runs the remaining steps without emitting tokens.
+
+  A serving without streaming uses `:batch` delivery. The prompt selects the first token. The decoder uses loops of `k` steps and a shorter loop for the remainder of `max_new_tokens - 1`. A single token at the end uses one step.
+
+  Streams and continuous batching use `:incremental` delivery. The compiler prepares loops for powers of two below `k` and for `k` itself. The newest row also limits the loop length to the number of tokens it has generated. The first calls run 1, 2, 4 and then more steps so the first word does not wait for a long loop.
 
   ## Device memory
 
@@ -1255,19 +1259,25 @@ defmodule Transmuter.Generation do
 
   @doc """
   Compiles the model and the token selection of `ctx` for batches of `batch_size` prompts. With beam search, the decoder runs `batch_size * num_beams` rows. Call this function in the serving process, which owns the cache of compiled shapes.
+
+  Use `:batch` for complete results from `generate/5`. Use the default `:incremental` for streams and continuous batching.
   """
-  def compile(ctx, batch_size, defn_options) do
+  def compile(ctx, batch_size, defn_options, delivery \\ :incremental) do
     unless ctx.vocab, do: raise(ArgumentError, @no_vocab)
 
     windows? = GraphBreaks.compiler(defn_options) in [EMLX, EXLA] and key_windows?(ctx)
-    ctx = Map.put(ctx, :key_windows?, windows?)
 
     ctx =
       if windows?,
         do: put_in(ctx.model.nodes, gqa_input(ctx.model, 12, "attention_mask")),
         else: ctx
 
-    ctx = Map.put(ctx, :backend, Nx.Defn.to_backend(defn_options))
+    ctx =
+      Map.merge(ctx, %{
+        backend: Nx.Defn.to_backend(defn_options),
+        delivery: delivery,
+        key_windows?: windows?
+      })
 
     batch_size = batch_size * ctx.num_beams
 
@@ -1431,6 +1441,11 @@ defmodule Transmuter.Generation do
           |> Map.delete("inputs_embeds")
           |> Map.put("input_ids", embed.input_types[input])
     }
+  end
+
+  # Prefill selects the first token. A single token at the end uses the ordinary decoder.
+  defp loop_steps(%{delivery: :batch, decode_steps: k, max_new_tokens: budget}) do
+    for n <- [k, rem(budget - 1, k)], n > 1 and n < budget, do: n
   end
 
   # The step counts of the loops: the powers of two below decode_steps, and decode_steps.
@@ -2050,7 +2065,8 @@ defmodule Transmuter.Generation do
   #
   # With `steps` above 1, a group where each row that runs takes its new token runs a decode
   # loop of compile_loop/4: the largest count of loop_steps/1 up to `steps`, up to the new
-  # tokens that each running row has left, and up to the tokens of the newest row. So no row
+  # tokens that each running row has left. Incremental delivery also limits the loop to the
+  # tokens of the newest row to reduce the wait for the first word. No row
   # reaches its budget before the last step of the call, and its row of the group is free at
   # the end of that step.
   def next(ctx, group, steps \\ 1) do
@@ -2060,20 +2076,19 @@ defmodule Transmuter.Generation do
     end
   end
 
-  defp loop_count(%{run_steps: loops}, group, steps) when steps > 1 and loops != nil do
-    running =
-      for {ids, budget, false} <- Enum.zip([group.ids, group.budgets, group.done]),
-          do: {ids, budget}
+  defp loop_count(%{run_steps: loops} = ctx, group, steps) when steps > 1 and loops != nil do
+    if decoding?(group) do
+      limit =
+        for {ids, budget, false} <- Enum.zip([group.ids, group.budgets, group.done]),
+            reduce: steps do
+          limit ->
+            count = length(ids)
+            left = min(limit, budget - count)
+            if ctx.delivery == :batch, do: left, else: min(left, count)
+        end
 
-    left = for {ids, budget} <- running, do: budget - length(ids)
-    # The loop is at most as long as the tokens of the newest row, so the first tokens of a row
-    # come in calls of 1, 2, 4 ... steps. A text stream gives a chunk only at the end of a
-    # word, so the first chunk does not wait for a long loop.
-    newest = for {ids, _budget} <- running, do: length(ids)
-    limit = Enum.min([steps | left] ++ newest)
-
-    if decoding?(group),
-      do: loops |> Map.keys() |> Enum.filter(&(&1 <= limit)) |> Enum.max(fn -> nil end)
+      loops |> Map.keys() |> Enum.filter(&(&1 <= limit)) |> Enum.max(fn -> nil end)
+    end
   end
 
   defp loop_count(_ctx, _group, _steps), do: nil
