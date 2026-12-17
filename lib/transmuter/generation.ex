@@ -2675,21 +2675,33 @@ defmodule Transmuter.Generation do
 
     group = %{reset_rows(group, requests) | left: left}
 
-    lengths =
-      Enum.reduce(requests, group.state.lengths, &List.replace_at(&2, &1.row, prefix_size(&1)))
+    # An append copy starts after the longest row kept by compaction,
+    # including earlier prefixes. Its peak can exceed that of the suffix.
+    {lengths, peak} =
+      for %{prefix: %{size: size}, row: row} <- requests, reduce: {group.state.lengths, 0} do
+        {lengths, peak} ->
+          start =
+            if ctx.mode == :append,
+              do: Enum.max(running_lengths(%{lengths: lengths, done: group.done})),
+              else: 0
+
+          {List.replace_at(lengths, row, size), max(peak, start + size)}
+      end
 
     remaining =
       Enum.zip_with([group.done, group.budgets, group.ids], fn [done?, budget, ids] ->
         if done?, do: 0, else: budget - length(ids)
       end)
 
-    rows_written(ctx, %{
+    rows = %{
       left: group.left,
       new: group.new,
       done: group.done,
       lengths: lengths,
       remaining: remaining
-    })
+    }
+
+    max(peak, rows_written(ctx, rows))
   end
 
   # The rows of cache that the steps of `rows` write until each row ends. The steps of the
@@ -2860,7 +2872,12 @@ defmodule Transmuter.Generation do
     for request = %{prefix: %{store: store, slot: slot, size: size}} <- requests,
         reduce: group do
       group ->
-        group = %{state: state} = fit(ctx, group, size)
+        # fit/3 counts extra positions after the longest row. An in-place
+        # copy starts at zero and can reuse the positions up to that length.
+        extra =
+          if ctx.mode == :append, do: size, else: max(0, size - Enum.max(group.state.lengths))
+
+        group = %{state: state} = fit(ctx, group, extra)
         column = if ctx.mode == :append, do: state.used, else: 0
         buffers = Map.take(state.cache, Map.keys(store))
         columns = Enum.to_list(column..(column + size - 1))

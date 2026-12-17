@@ -2314,6 +2314,24 @@ defmodule Transmuter.GenerationTest do
       # rows of the running row, or in a ragged step in :in_place.
       needed = if mode == :in_place, do: 487, else: 529
       assert Generation.rows_needed(batch, group, [request.(1, 40)]) == needed
+
+      # The copy starts at zero in :in_place and after the running row in :append.
+      store = Generation.prefix_store(batch, 1, 64)
+      store = Generation.store_prefix(batch, group, store, 0, 0, 64)
+      prefix = %{store: store, slot: 0, size: 64}
+      joining = Map.put(request.(1, 70), :prefix, prefix)
+      assert Generation.rows_needed(batch, group, [joining]) == needed
+
+      group =
+        if needed <= batch.max_capacity do
+          next = Generation.next(batch, Generation.admit(batch, group, [joining]))
+          assert next.state.lengths == [466, 70]
+          next
+        else
+          group
+        end
+
+      Generation.release(Map.values(store), [])
       Generation.finish(group)
 
       # After 960 tokens only 40 positions remain. The last five tokens run

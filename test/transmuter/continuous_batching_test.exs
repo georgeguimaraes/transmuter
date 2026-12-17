@@ -338,6 +338,21 @@ defmodule Transmuter.ContinuousBatchingTest do
     end
   end
 
+  test "an append server waits when a prefix copy would exceed capacity" do
+    source = {:hf, "onnx-community/SmolLM2-135M-Instruct-ONNX"}
+    opts = [strategy: :greedy, max_new_tokens: 16, min_new_tokens: 16] ++ @opts
+    spec = [source: source, slots: 2, capacity: 512, prefix_cache: 512] ++ opts
+    server = start_supervised!({ContinuousBatching, spec})
+    prompt = String.duplicate(" word", 321)
+    alone = ContinuousBatching.run(server, prompt)
+
+    {results, steps} =
+      step_events(server, fn -> ContinuousBatching.run(server, [prompt, prompt]) end)
+
+    assert results == [alone, alone]
+    assert [320, 320] == for(%{admitted: 1, running: 0, prefix_tokens: n} <- steps, do: n)
+  end
+
   # A request whose prompt and :max_new_tokens need more rows than the capacity never fits, so
   # its caller gets the error when the request comes, also while other rows run. A server of 2
   # rows with 256 rows of cache streams an answer of 150 tokens, and a prompt of more than 256

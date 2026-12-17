@@ -998,20 +998,17 @@ defmodule Transmuter.ContinuousBatching do
 
     now = System.monotonic_time()
 
-    {admitted, prefix} =
-      Enum.map_reduce(admitted, state.prefix, fn {row, request}, prefix ->
-        {request, prefix} = with_prefix(request, prefix)
-        store? = prefix != nil and request.features == nil and request.inputs == %{}
+    admitted =
+      Enum.map(admitted, fn {row, request} ->
+        store? = state.prefix != nil and request.features == nil and request.inputs == %{}
         prefix_tokens = get_in(request, [:prefix, :size]) || 0
         admit(state, request, prefix_tokens, now)
 
         request =
           Map.merge(request, %{store?: store?, prefix_tokens: prefix_tokens, output_tokens: 0})
 
-        {{row, request}, prefix}
+        {row, request}
       end)
-
-    state = %{state | prefix: prefix}
 
     if admitted == [] and not active?(state) do
       state
@@ -1145,11 +1142,15 @@ defmodule Transmuter.ContinuousBatching do
         [{fields, index} | rows] = waiting.rows
         next = waiting |> Map.delete(:rows) |> Map.merge(fields) |> Map.put(:index, index)
         queue = if rows == [], do: rest, else: :queue.in_r(%{waiting | rows: rows}, rest)
+
+        # Size exactly the remaining prompts in their admission order. Only
+        # commit the prefix hit if this row fits.
+        {next, prefix} = with_prefix(next, state.prefix)
         candidates = [{row, next} | admitted]
-        requests = for {row, waiting} <- candidates, do: request(row, waiting)
+        requests = for {row, waiting} <- Enum.reverse(candidates), do: request(row, waiting)
 
         if Generation.rows_needed(state.ctx, state.group, requests) <= state.ctx.max_capacity,
-          do: admissions(%{state | queue: queue}, free, candidates),
+          do: admissions(%{state | queue: queue, prefix: prefix}, free, candidates),
           else: {Enum.reverse(admitted), state}
     end
   end
