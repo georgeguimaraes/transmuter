@@ -32,6 +32,8 @@ defmodule Transmuter.Fusion do
   Without shapes at load time, `AttentionCore` checks the shapes when it runs and uses the fused kernel only for 4-D heads, or 3-D heads in the batch as in Whisper and TrOCR exports, with a softmax over the last axis. A `Reshape` pair of the probabilities, as in the Whisper exports of Xenova, must give back the shape of the probabilities. Else the core runs as the operators of the graph.
   """
 
+  @compile {:no_warn_undefined, Transmuter.EMLX}
+
   alias Transmuter.Onnx.{AttributeProto, NodeProto, StringStringEntryProto}
   alias Transmuter.Ops
 
@@ -666,8 +668,7 @@ defmodule Transmuter.Fusion do
   A matmul merges when it reads a non-empty input that another merged matmul also reads, and its weight is a float param of 2 axes that no other node, subgraph or graph output reads. A `MatMul` reads a `{K, N}` weight. A `MatMulNBits` reads the `{N, K}` float weight of `Transmuter.move/2`, with no bias. The matmuls of a group have one op type, one weight type and one K. `evaluate` finishes each merged weight on the device. The merged node keeps the name of the first matmul and lists the matmuls that it replaces under the key `transmuter.fused`.
   """
   def matmuls(model, evaluate) do
-    uses =
-      Enum.frequencies(Enum.flat_map(model.nodes, &Transmuter.dependencies/1) ++ model.outputs)
+    uses = use_counts(model)
 
     groups =
       model.nodes
@@ -696,16 +697,56 @@ defmodule Transmuter.Fusion do
     model |> Map.put(:params, params) |> Map.put(:nodes, nodes)
   end
 
-  defp mergeable?(node = %{input: [a, w | rest]}, model, uses) do
+  defp use_counts(model) do
+    Enum.frequencies(Enum.flat_map(model.nodes, &Transmuter.dependencies/1) ++ model.outputs)
+  end
+
+  @doc false
+  # Only a direct output projection with a private weight can change its vocabulary.
+  def select_logits(model, ids) do
+    with %{output: ["logits"], input: [_, w | _]} = node <- List.last(model.nodes),
+         {type, [batch, seq, _]} <- model.output_types["logits"],
+         true <- projection?(node, model, use_counts(model)),
+         axis = 1 - contraction(node),
+         weight = model.params[w],
+         true <- Enum.all?(ids, &(&1 in 0..(Nx.axis_size(weight, axis) - 1))) do
+      indices = Nx.tensor(ids, backend: Nx.BinaryBackend)
+
+      selected =
+        case weight.data do
+          %{__struct__: EMLX.Backend} -> Transmuter.EMLX.take_weight(weight, indices, axis)
+          _ -> Nx.take(weight, indices, axis: axis)
+        end
+
+      node = %{node | attribute: projection_attributes(node, length(ids))}
+
+      {:ok,
+       %{
+         model
+         | nodes: List.replace_at(model.nodes, -1, node),
+           params: Map.put(model.params, w, selected),
+           output_types: Map.put(model.output_types, "logits", {type, [batch, seq, length(ids)]})
+       }}
+    else
+      _ -> :error
+    end
+  end
+
+  defp mergeable?(node, model, uses) do
+    projection?(node, model, uses) and
+      Nx.Type.float?(Nx.type(model.params[Enum.at(node.input, 1)]))
+  end
+
+  defp projection?(node = %{input: [a, w | rest]}, model, uses) do
     weight = model.params[w]
 
     node.op_type in ["MatMul", "MatMulNBits"] and node.domain in [nil, "", "com.microsoft"] and
       a != "" and Enum.all?(rest, &(&1 == "")) and uses[w] == 1 and
-      match?(%Nx.Tensor{shape: {_, _}}, weight) and Nx.Type.float?(Nx.type(weight)) and
+      match?(%Nx.Tensor{shape: {_, _}}, weight) and
       (node.op_type == "MatMul" or Nx.shape(weight) == nbits_shape(node))
   end
 
-  defp mergeable?(_node, _model, _uses), do: false
+  defp projection?(_node, _model, _uses), do: false
 
   defp nbits_shape(node) do
     {k, n, _bits, _block_size} = Ops.Quantized.nbits_sizes(node)
@@ -735,7 +776,7 @@ defmodule Transmuter.Fusion do
       first
       | input: [hd(first.input), name | Enum.drop(first.input, 2)],
         output: [output],
-        attribute: merged_attributes(first, Enum.sum(sizes))
+        attribute: projection_attributes(first, Enum.sum(sizes))
     }
 
     split = %NodeProto{
@@ -762,12 +803,12 @@ defmodule Transmuter.Fusion do
     {replacements, params}
   end
 
-  defp merged_attributes(node = %{op_type: "MatMulNBits"}, n) do
+  defp projection_attributes(node = %{op_type: "MatMulNBits"}, n) do
     Enum.map(node.attribute, fn
       a = %{name: "N"} -> %{a | i: n}
       a -> a
     end)
   end
 
-  defp merged_attributes(node, _n), do: node.attribute
+  defp projection_attributes(node, _n), do: node.attribute
 end

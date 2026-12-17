@@ -148,6 +148,25 @@ if Code.ensure_loaded?(EMLX.Quantization) do
       if device == :cpu, do: EMLX.dequantize(tensor), else: tensor
     end
 
+    @doc false
+    def take_weight(weight = %Nx.Tensor{data: %{quantization_config: nil}}, indices, axis),
+      do: evaluate(Nx.take(weight, indices, axis: axis))
+
+    def take_weight(weight, indices, 0) do
+      %{ref: ref, quantization_config: config} = weight.data
+      take = fn t -> t |> Nx.take(indices) |> EMLX.Backend.from_nx() end
+
+      EMLX.Quantization.quantized_tensor(
+        take.(EMLX.Backend.to_nx(ref)),
+        take.(config.scales),
+        take.(config.biases),
+        {Nx.size(indices), Nx.axis_size(weight, 1)},
+        type: Nx.type(weight),
+        group_size: config.group_size
+      )
+      |> evaluate()
+    end
+
     defp zero_points(nil, _n, _groups, bits), do: 2 ** (bits - 1)
 
     defp zero_points(zero, n, groups, bits) do

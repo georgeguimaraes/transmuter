@@ -30,6 +30,8 @@ defmodule Transmuter.Text.TextRanking do
           [outputs: ["logits"]] ++ Keyword.take(opts, [:backend, :compute_type])
         )
 
+    {model, score} = scorer(model, ranking)
+
     opts =
       [max_length: ranking.max_length, encode_options: ranking.encode_options]
       |> Keyword.merge(opts)
@@ -40,7 +42,7 @@ defmodule Transmuter.Text.TextRanking do
       tokenizer,
       opts,
       fn outputs, inputs ->
-        scores = ranking.score.(outputs["logits"], inputs["attention_mask"])
+        scores = score.(outputs["logits"], inputs["attention_mask"])
         %{score: Serving.scores(scores, ranking.scores_function)}
       end,
       fn rows, _items ->
@@ -98,7 +100,12 @@ defmodule Transmuter.Text.TextRanking do
     end
 
     Map.merge(input, %{
-      score: if(logit_score, do: logit_score(logit_score), else: classifier(repo)),
+      logit_score: logit_score,
+      score:
+        if(logit_score,
+          do: logit_score(logit_score["true_token_id"], logit_score["false_token_id"]),
+          else: classifier(repo)
+        ),
       scores_function: scores_function,
       max_length: config[:max_length]
     })
@@ -200,11 +207,21 @@ defmodule Transmuter.Text.TextRanking do
     fn logits, _mask -> logits[[.., 0]] end
   end
 
+  defp scorer(model, %{logit_score: nil, score: score}), do: {model, score}
+
+  defp scorer(model, %{logit_score: config, score: score}) do
+    no = config["false_token_id"]
+    ids = if no, do: [config["true_token_id"], no], else: [config["true_token_id"]]
+
+    case Transmuter.Fusion.select_logits(model, ids) do
+      {:ok, reduced} -> {reduced, logit_score(0, no && 1)}
+      :error -> {model, score}
+    end
+  end
+
   # The LogitScore module: the logit of the true token minus the logit of the false token, at
   # the last token of each row.
-  defp logit_score(config = %{"true_token_id" => yes}) do
-    no = config["false_token_id"]
-
+  defp logit_score(yes, no) do
     fn logits, mask ->
       scores =
         if no,

@@ -85,7 +85,7 @@ Nx.Serving.run(serving, %{
 #=> %{results: [%{index: 1, score: 8.76}, %{index: 0, score: -11.25}]}
 ```
 
-The scores are those of `CrossEncoder.rank` of sentence-transformers. The serving reads the sentence-transformers files of the model, or of the `base_model` in the model card, as for embeddings. A causal language model with a `LogitScore` module, such as `onnx-community/Qwen3-Reranker-0.6B-ONNX`, scores the text of its chat template with the logits of "yes" and "no". These models give the logits of all positions, so use a small `:batch_size` and `:sequence_length`.
+The scores are those of `CrossEncoder.rank` of sentence-transformers. The serving reads the sentence-transformers files of the model, or of the `base_model` in the model card, as for embeddings. A causal language model with a `LogitScore` module, such as `onnx-community/Qwen3-Reranker-0.6B-ONNX`, scores the text of its chat template with the logits of "yes" and "no". When the final projection has an unshared weight and no bias, the serving can compute only the scores for the requested tokens.
 
 ### Zero-shot classification
 

@@ -456,6 +456,28 @@ defmodule Transmuter.FusionTest do
     assert "GatherElements" in ops(model)
   end
 
+  test "logit selection preserves token order and leaves shared weights alone" do
+    weight = Nx.iota({8, 5}, type: :f32)
+    head = node("MatMul", ["x", "w"], ["logits"])
+
+    model = %{
+      nodes: [head],
+      params: %{"w" => weight},
+      outputs: ["logits"],
+      output_types: %{"logits" => {:f32, [2, 3, 5]}}
+    }
+
+    assert {:ok, selected} = Transmuter.Fusion.select_logits(model, [4, 1])
+    assert selected.output_types["logits"] == {:f32, [2, 3, 2]}
+    expected = Nx.dot(@x, weight)
+
+    assert Nx.dot(@x, selected.params["w"]) ==
+             Nx.stack([expected[[.., .., 4]], expected[[.., .., 1]]], axis: -1)
+
+    shared = %{model | nodes: [node("Identity", ["w"], ["copy"]), head]}
+    assert :error = Transmuter.Fusion.select_logits(shared, [4, 1])
+  end
+
   # q, k and v read x, but another node also reads the weight of v, so its matmul stays. The
   # merge happens when the model moves to a backend.
   test "matmuls that read one input become one MatMul and a Split", %{tmp_dir: dir} do

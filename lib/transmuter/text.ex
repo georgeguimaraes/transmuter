@@ -89,7 +89,7 @@ defmodule Transmuter.Text do
 
     * The score. A sequence classification model, such as `Xenova/ms-marco-MiniLM-L-6-v2`, gives the logit of its one label. A causal language model with a `LogitScore` module, such as `onnx-community/Qwen3-Reranker-0.6B-ONNX`, gives the logit of the true token minus the logit of the false token, at the last token of the text. A causal language model without these files scores the tokens `"yes"` and `"no"` with the chat template of the repository.
 
-  The model gives the logits of all positions, because the ONNX exports have no input to keep only the last position. For Qwen3-Reranker, a row of 512 tokens has 512 × 151,669 logits of type f32, which is 311 MB. Keep `:batch_size` and `:sequence_length` small for these models. The default sequence lengths truncate a text at 512 tokens. sentence-transformers truncates Qwen3-Reranker only at 40,960 tokens, so a longer text gets a different score.
+  When an unshared weight projects the hidden states directly to logits, the serving computes only the token scores that `LogitScore` reads. Other exports can produce logits for the entire vocabulary at each position. For those exports, keep `:batch_size` and `:sequence_length` small. The default lengths truncate text at 512 tokens. For Qwen3-Reranker, sentence-transformers truncates at 40,960 tokens, so longer texts can get different scores.
 
   ## Options
 
