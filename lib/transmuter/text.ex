@@ -14,7 +14,7 @@ defmodule Transmuter.Text do
 
   All tasks take these options:
 
-    * `:compile` - `:batch_size` (the default is `1`) and `:sequence_length`, an integer or a list of lengths (the default is `[32, 128, 512]`, limited to the longest input of the model). The serving compiles the model for each length and pads each input to the smallest length that fits. Inputs longer than the largest length are truncated. `generation/2` uses only `:batch_size`.
+    * `:compile` - `:batch_size` (the default is `1`) and `:sequence_length`, an integer or a list of lengths (the default is `[32, 64, 128, 256, 512]`, limited to the longest input of the model). The serving compiles the model for each length and pads each input to the smallest length that fits. Inputs longer than the largest length are truncated. `generation/2` uses only `:batch_size`.
 
     * `:defn_options` - options of `Transmuter.compile/3`, such as `compiler: EMLX`.
 

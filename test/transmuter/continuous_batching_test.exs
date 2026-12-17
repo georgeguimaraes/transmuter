@@ -787,7 +787,7 @@ defmodule Transmuter.ContinuousBatchingTest do
 
   # The worker runs the encoder of Marian on each text alone, and each request joins with its
   # outputs. A server of 2 rows gets 6 texts at once: two start a group, and each other text
-  # joins a running row when a row ends. The texts pad to 32 and 128 tokens, so a joining
+  # joins a running row when a row ends. The texts pad to 32 and 64 tokens, so a joining
   # text can grow the encoder outputs of the group, or pad to them. Each text gives the
   # translation that it gives alone.
   test "requests of Marian that wait for a row give the text that they give alone" do
@@ -872,9 +872,9 @@ defmodule Transmuter.ContinuousBatchingTest do
   end
 
   # When no row runs, the server opens a new group, which takes only the encoder outputs of its
-  # own rows. In a server of 1 row of Marian, a text of 128 tokens with padding runs first, and
+  # own rows. In a server of 1 row of Marian, a text of 64 tokens with padding runs first, and
   # a text of 32 tokens waits for it. The second text starts a new group at 32 rows of the
-  # encoder. A group that stayed would keep 128 rows, because its encoder capacity does not
+  # encoder. A group that stayed would keep 64 rows, because its encoder capacity does not
   # shrink. The encoder capacity of a step event is the one before the step.
   test "a request that waits for the last running row of Marian starts at its own encoder rows" do
     source = {:hf, "Xenova/opus-mt-en-de"}
@@ -887,15 +887,15 @@ defmodule Transmuter.ContinuousBatchingTest do
         ContinuousBatching.run(server, [@museum, "The house is wonderful."])
       end)
 
-    assert steps |> Enum.map(& &1.encoder_capacity) |> Enum.dedup() == [0, 128, 0, 32]
+    assert steps |> Enum.map(& &1.encoder_capacity) |> Enum.dedup() == [0, 64, 0, 32]
   end
 
   # A server of 2 rows of Marian with compile_steps, whose rows all give 64 tokens. A text of
-  # 128 tokens with padding runs alone first, so the worker has encoded both lengths. Then a
-  # text of 32 tokens runs in a new group, and after its first token a text of 128 tokens joins
-  # it: this join grows the encoder outputs of the group from 32 to 128 rows and runs the cross
-  # function. A text of 32 tokens waits for the first row to end, and then joins the row of 128
-  # tokens with its outputs padded to 128 rows. No step, no write of a row and no cross function
+  # 64 tokens with padding runs alone first, so the worker has encoded both lengths. Then a
+  # text of 32 tokens runs in a new group, and after its first token a text of 64 tokens joins
+  # it: this join grows the encoder outputs of the group from 32 to 64 rows and runs the cross
+  # function. A text of 32 tokens waits for the first row to end, and then joins the row of 64
+  # tokens with its outputs padded to 64 rows. No step, no write of a row and no cross function
   # compiles in the server.
   test "requests of Marian with encoder outputs of uneven lengths compile nothing after compile_steps" do
     source = {:hf, "Xenova/opus-mt-en-de"}
@@ -935,7 +935,7 @@ defmodule Transmuter.ContinuousBatchingTest do
 
     :telemetry.detach(id)
     refute_received {^id, [_ | _]}
-    assert steps |> Enum.map(& &1.encoder_capacity) |> Enum.dedup() == [0, 128, 0, 32, 128]
+    assert steps |> Enum.map(& &1.encoder_capacity) |> Enum.dedup() == [0, 64, 0, 32, 64]
     assert Enum.count(steps, &(&1.admitted > 0 and &1.running > 0)) == 2
   end
 

@@ -292,7 +292,7 @@ defmodule Transmuter.Vision do
 
     * `:max_new_tokens` - the maximum number of new tokens. The default is that of the `image-to-text` pipeline of transformers (see `Transmuter.Generation.max_new_tokens/3`): `max_new_tokens` of `generation_config.json`, else 256 when `max_length` is not in the configuration or is 20, else `max_length` minus 1 for the start token. So the default for ViT-GPT2 and TrOCR is 256 new tokens.
 
-    * `:compile` - `:batch_size`, the number of images that generate together. The default is `1`. With Florence-2, also `:sequence_length`, the lengths that the prompt pads to. For Florence-2 base, the default is `[32, 128, 447]`: the encoder has 1024 positions, and the image takes 577 of them. The prompts of the tasks without input have up to 14 tokens.
+    * `:compile` - `:batch_size`, the number of images that generate together. The default is `1`. With Florence-2, also `:sequence_length`, the lengths that the prompt pads to. For Florence-2 base, the default is `[32, 64, 128, 256, 447]`: the encoder has 1024 positions, and the image takes 577 of them. The prompts of the tasks without input have up to 14 tokens.
 
     * `:task` - with Florence-2, the task of the inputs that do not give one. The default is `"<CAPTION>"`.
 

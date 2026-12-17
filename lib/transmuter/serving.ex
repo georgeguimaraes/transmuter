@@ -1067,7 +1067,7 @@ defmodule Transmuter.Serving do
   end
 
   @doc """
-  The default sequence lengths of a text task: powers of 4 from 32, up to the smallest of `max_length` and the limits in `tokenizer_config.json` and `config.json`.
+  The default sequence lengths double from 32 to 512 tokens. The smallest limit from `max_length`, `tokenizer_config.json` and `config.json` caps each length. The serving uses each resulting length once.
   """
   def sequence_lengths(repo, max_length) do
     max =
@@ -1079,7 +1079,7 @@ defmodule Transmuter.Serving do
       |> Enum.filter(&(is_integer(&1) and &1 <= 1_000_000))
       |> Enum.min(fn -> 512 end)
 
-    Enum.uniq(Enum.map([32, 128, 512], &min(&1, max)))
+    Enum.uniq(Enum.map([32, 64, 128, 256, 512], &min(&1, max)))
   end
 
   # The inputs in `given` come from the step of the batch key, and they replace those of the
