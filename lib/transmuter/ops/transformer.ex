@@ -103,19 +103,20 @@ defmodule Transmuter.Ops.Transformer do
   # buffer is as long as total_sequence_length it is a static cache, and every decode
   # step keeps the same shapes.
   #
-  # Transmuter.Generation gives the node the domain transmuter and one more input, the row of
-  # the chunk of a ragged step (see "Batches" in Transmuter.Generation). A ragged step has a
+  # Transmuter.Generation can add the chunk row and the mask whose width bounds
+  # the keys that a decode step reads. A ragged step has a
   # batch of one sequence of rows + C tokens for the rows of the buffers: the first token of
   # each row, then C tokens of the chunk row. Each row writes its token at seqlens_k, and the
   # chunk goes before the token of its row, at seqlens_k - C of that row. A step whose batch
   # is the batch of the buffers runs as the ONNX op, and the row is not read.
   defp op(node = %{op_type: "GroupQueryAttention", domain: "transmuter"}, inputs) do
-    {inputs, [row]} = Enum.split(inputs, -1)
-    group_query_attention(node, inputs, row)
+    {inputs, extra} = Enum.split(inputs, 11)
+    [row, window] = optional(extra, 2)
+    group_query_attention(node, inputs, row, window)
   end
 
   defp op(node = %{op_type: "GroupQueryAttention"}, inputs),
-    do: group_query_attention(node, inputs, nil)
+    do: group_query_attention(node, inputs, nil, nil)
 
   # com.microsoft MultiHeadAttention: query {B, S, N*H}, key/value {B, L, N*H} or {B, N, L, H}.
   defp op(node = %{op_type: "MultiHeadAttention"}, [q, k, v | optional]) do
@@ -584,7 +585,7 @@ defmodule Transmuter.Ops.Transformer do
         Nx.concatenate([rotated, Nx.slice_along_axis(x, rot, head_size - rot, axis: 3)], axis: 3)
   end
 
-  defp group_query_attention(node, inputs, row) do
+  defp group_query_attention(node, inputs, row, window) do
     [q, k, v, past_k, past_v, seqlens_k, total_len | optional] = inputs
     [cos_cache, sin_cache, position_ids, attention_bias] = optional(optional, 4)
     heads = attr(node, "num_heads")
@@ -650,8 +651,16 @@ defmodule Transmuter.Ops.Transformer do
           Nx.concatenate([tokens, from_heads(chunk)], axis: 1)
 
         offsets ->
+          # A shorter mask bounds only the reads. Absolute positions and both full
+          # buffers, including the new keys and values, survive the step.
+          width = if window, do: Nx.axis_size(window, 1), else: capacity
+
+          read = fn t ->
+            if width < capacity, do: Nx.slice_along_axis(t, 0, width, axis: 2), else: t
+          end
+
           node
-          |> attend_sequences(q, present_k, present_v, offsets, attention_bias)
+          |> attend_sequences(q, read.(present_k), read.(present_v), offsets, attention_bias)
           |> from_heads()
       end
 

@@ -85,6 +85,8 @@ defmodule Transmuter.Generation do
 
   The buffer starts with a capacity that fits the rows of the prompt steps and 16 more rows: the smallest capacity, or above it a multiple of a step. The step is a quarter of the power of two below the rows, at least 64 rows: 64 rows up to 512, 128 rows up to 1024, 256 rows up to 2048. These rows are the longest prompt, or with a merged decoder the sum of the prompt lengths of the group. When a step does not fit, the buffers grow to the next capacity, and the steps compile for it. A step can read the whole buffers (see "The KV cache" in `Transmuter.ContinuousBatching`), so the small steps keep them near the rows that the longest row needs: a row of 300 rows runs its steps at 320 rows, not at 512. The step grows with the rows, so a long answer compiles four capacities for each doubling of its rows: the first answer of 1024 tokens compiles 12 shapes in place of 6 with powers of two, about 13 s more on CUDA. A process compiles each capacity one time, so later answers do not pay it. The smallest capacity is 256 rows, so the first request compiles the steps one time for most answers, and an answer of 600 tokens to a short prompt compiles them at 256, 320, 384, 448, 512 and 640 rows. A decoder with the position offset of `Transmuter.Generation.MergedDecoder` starts at 32 rows. In `:grow`, such a decoder compiles a shape for each length of its cache, so a few compiles of capacities cost little against that, and its steps are faster with a smaller buffer, as in Whisper and in Marian with beam search. The capacity of a merged decoder stops at the rows of its static tables. In `:append`, the rows of all steps of a batch count, also after a row ends, so a batch whose longest row ends early can need more rows than its longest row, grow one step earlier, or pass the rows of the static tables.
 
+  For a decoder in `:in_place` without attention bias, EMLX and EXLA can read only the first 512 keys of buffers with at least 1024 rows. This applies when removing trailing zeros from the mask preserves the row counts and other outputs. All writes of the decode step or loop must fit in those 512 rows. Each eligible capacity can compile one extra shape for single-token steps and one per loop size. The buffers and token positions keep their original layout.
+
   In `:grow`, the positions come from the length of the cache, which is the same for all rows. So only prompts of the same length share a cache. The prompts of each length run as one group, and the groups run one after the other. A group runs with all rows of the batch, and the rows of other lengths are padding rows of the group. So each length of the cache has one compiled shape, and a batch with prompts of three lengths runs the steps of three groups. Text-to-text, image-to-text and speech-to-text have prompts of one length, so all their rows run as one group.
 
   ## Logits
@@ -140,6 +142,8 @@ defmodule Transmuter.Generation do
   # The row of the chunk of a ragged step, and the widths of the chunk, see chunk_steps/1.
   @chunk_row "transmuter.chunk_row"
   @chunk_widths [16, 64, 256]
+  # One extra decode shape below the two-pass threshold of MLX.
+  @short_keys 512
   # The attention mask in the layout of ONNX in :in_place, see token_mask/2.
   @token_mask "transmuter.token_mask"
   # The static inputs of a step, see step_inputs/5.
@@ -989,24 +993,68 @@ defmodule Transmuter.Generation do
 
       model
     else
-      nodes =
-        Enum.map(model.nodes, fn node ->
-          if node.op_type == "GroupQueryAttention" do
-            inputs = node.input ++ List.duplicate("", 11 - length(node.input))
-            %{node | domain: "transmuter", input: inputs ++ [@chunk_row]}
-          else
-            node
-          end
-        end)
-
       %{
         model
-        | nodes: nodes,
+        | nodes: gqa_input(model, 11, @chunk_row),
           inputs: model.inputs ++ [@chunk_row],
           input_types: Map.put(model.input_types, @chunk_row, {:s64, [1]})
       }
     end
   end
+
+  defp gqa_input(model, index, name) do
+    for node <- model.nodes do
+      if node.op_type == "GroupQueryAttention" do
+        inputs = node.input ++ List.duplicate("", index - length(node.input))
+        %{node | domain: "transmuter", input: inputs ++ [name]}
+      else
+        node
+      end
+    end
+  end
+
+  # Only shorten a mask whose trailing zeros affect no output except the total
+  # length of GroupQueryAttention. A sum over the key axis counts the same rows.
+  defp key_windows?(%{mode: :in_place, model: model, max_capacity: max})
+       when is_nil(max) or max >= 2 * @short_keys do
+    gqas = Enum.filter(model.nodes, &(&1.op_type == "GroupQueryAttention"))
+
+    gqas != [] and "attention_mask" in model.inputs and @key_mask not in model.inputs and
+      Enum.all?(gqas, fn node ->
+        Enum.at(node.input, 10, "") == "" and Enum.drop(node.input, 11) in [[], [@chunk_row]]
+      end) and mask_width_safe?(model)
+  end
+
+  defp key_windows?(_ctx), do: false
+
+  defp mask_width_safe?(model) do
+    constants = constants(model)
+
+    affected =
+      Enum.reduce(model.nodes, MapSet.new(["attention_mask"]), fn node, affected ->
+        reads = Transmuter.dependencies(node)
+
+        reads =
+          if node.op_type == "GroupQueryAttention", do: List.delete_at(reads, 6), else: reads
+
+        if Enum.any?(reads, &MapSet.member?(affected, &1)) and not counts_keys?(node, constants),
+          do: Enum.reduce(node.output, affected, &MapSet.put(&2, &1)),
+          else: affected
+      end)
+
+    not Enum.any?(model.outputs, &MapSet.member?(affected, &1))
+  end
+
+  defp counts_keys?(%{op_type: "ReduceSum", input: ["attention_mask", axes]}, constants) do
+    case constants[axes] do
+      %Nx.Tensor{shape: {1}} = t -> Nx.to_flat_list(t) in [[1], [-1]]
+      _ -> false
+    end
+  end
+
+  defp counts_keys?(_node, _constants), do: false
+
+  defp short_window?(ctx, capacity), do: capacity >= 2 * @short_keys and ctx.key_windows?
 
   # Why the graph cannot run ragged steps, or nil when it can (see chunk_steps/1).
   defp ragged_reason(model) do
@@ -1032,6 +1080,13 @@ defmodule Transmuter.Generation do
       Enum.all?(Enum.drop(node.input, 11), &(&1 == ""))
   end
 
+  defp constants(model) do
+    for %{op_type: "Constant", output: [name], attribute: [%{t: t}]} <- model.nodes,
+        t != nil,
+        into: Map.merge(model.params, model.static),
+        do: {name, Transmuter.Ops.tensor(t)}
+  end
+
   # Whether each value of the graph keeps the batch of the buffers apart from the batch of the
   # tokens, with a class for each value:
   #
@@ -1052,11 +1107,7 @@ defmodule Transmuter.Generation do
   # the buffers. So a :mixed value reaches only an attention bias or no output, and the logits
   # have the batch of the tokens.
   defp class_reason(model) do
-    constants =
-      for %{op_type: "Constant", output: [name], attribute: [%{t: t}]} <- model.nodes,
-          t != nil,
-          into: Map.merge(model.params, model.static),
-          do: {name, Transmuter.Ops.tensor(t)}
+    constants = constants(model)
 
     # The position offset of MergedDecoder has a value for each token of a ragged step when its
     # reads line up with the tokens (see MergedDecoder.row_offsets/3), as the positions.
@@ -1207,6 +1258,14 @@ defmodule Transmuter.Generation do
   """
   def compile(ctx, batch_size, defn_options) do
     unless ctx.vocab, do: raise(ArgumentError, @no_vocab)
+
+    windows? = GraphBreaks.compiler(defn_options) in [EMLX, EXLA] and key_windows?(ctx)
+    ctx = Map.put(ctx, :key_windows?, windows?)
+
+    ctx =
+      if windows?,
+        do: put_in(ctx.model.nodes, gqa_input(ctx.model, 12, "attention_mask")),
+        else: ctx
 
     ctx = Map.put(ctx, :backend, Nx.Defn.to_backend(defn_options))
 
@@ -1467,8 +1526,8 @@ defmodule Transmuter.Generation do
   # the column of the write offset becomes valid for the rows that had a token, and the new
   # token has the last column.
   defp next_mask(:in_place, c, lengths, _running) do
-    {rows, capacity} = Nx.shape(c[@history])
-    Nx.less(Nx.iota({rows, capacity}, axis: 1), Nx.new_axis(Nx.add(lengths, 1), 1))
+    {rows, width} = Nx.shape(c["attention_mask"])
+    Nx.less(Nx.iota({rows, width}, axis: 1), Nx.new_axis(Nx.add(lengths, 1), 1))
   end
 
   defp next_mask(:append, c, _lengths, running) do
@@ -2033,7 +2092,7 @@ defmodule Transmuter.Generation do
     {parts, _left, 1} = next_parts(ctx, group)
     counts = Enum.map(parts, &length/1)
     tokens = Enum.map(parts, &(&1 ++ List.duplicate(0, 1 - length(&1))))
-    {inputs, static} = step_inputs(%{ctx | model: ctx.loop_model}, state, tokens, counts)
+    {inputs, static} = step_inputs(%{ctx | model: ctx.loop_model}, state, tokens, counts, 1, k)
 
     remaining =
       Enum.zip_with([group.ids, group.budgets, group.done], fn [ids, budget, done?] ->
@@ -2195,22 +2254,7 @@ defmodule Transmuter.Generation do
     capacities = capacities(ctx, ctx.max_capacity)
     encoders = encoder_capacities(ctx, inputs)
 
-    # Each step of a decoder that is not merged, and for a merged decoder the first steps of a
-    # new group (first_steps/1) and the steps on the branch with cache, where the row has one row
-    # of cache before its part. Such a step fits the part next to that row only below the
-    # capacity.
-    steps =
-      if merged?(ctx) do
-        later = for c <- capacities, size <- ctx.widths.with_cache, size < c, do: {c, size, 1}
-        for({c, size} <- first_steps(ctx), do: {c, size, 0}) ++ later
-      else
-        for c <- capacities, size <- ctx.widths.with_cache, size <= c, do: {c, size, 0}
-      end
-
-    shapes =
-      for {capacity, size, past} <- steps,
-          encoder <- encoders,
-          do: {capacity, size, past, encoder}
+    shapes = step_shapes(ctx, capacities, encoders)
 
     step_items =
       for {capacity, size, past, encoder} <- shapes do
@@ -2271,6 +2315,27 @@ defmodule Transmuter.Generation do
     length(shapes)
   end
 
+  defp step_shapes(ctx, capacities, encoders) do
+    # Each step of a decoder that is not merged, and for a merged decoder the first steps of a
+    # new group (first_steps/1) and the steps on the branch with cache, where the row has one row
+    # of cache before its part. Such a step fits the part next to that row only below the
+    # capacity.
+    steps =
+      if merged?(ctx) do
+        later = for c <- capacities, size <- ctx.widths.with_cache, size < c, do: {c, size, 1}
+        for({c, size} <- first_steps(ctx), do: {c, size, 0}) ++ later
+      else
+        for c <- capacities, size <- ctx.widths.with_cache, size <= c, do: {c, size, 0}
+      end
+
+    # Also warm the full decode width at capacities with two read widths.
+    full = for c <- capacities, short_window?(ctx, c), do: {c, 1, @short_keys}
+
+    for {capacity, size, past} <- steps ++ full,
+        encoder <- encoders,
+        do: {capacity, size, past, encoder}
+  end
+
   # The ragged steps (see chunk_steps/1) of each width of @chunk_widths at each capacity that
   # holds the chunk and the token of its row after it. Row 0 takes a new token, and row 1 the
   # chunk. The step of row 0 before the chunk runs on `ctx`, so the compile of the calls
@@ -2311,11 +2376,16 @@ defmodule Transmuter.Generation do
   end
 
   # Each decode loop of compile_loop/4 at each capacity, with `request` in row 0.
-  defp loop_items(%{run_steps: loops}, rows, capacities, request) when loops != nil do
-    for capacity <- capacities, k <- Map.keys(loops) do
+  defp loop_items(%{run_steps: loops} = ctx, rows, capacities, request) when loops != nil do
+    for capacity <- capacities,
+        k <- Map.keys(loops),
+        past <-
+          if(short_window?(ctx, capacity) and k < @short_keys, do: [0, @short_keys], else: [0]) do
       fn ctx ->
         group = next(ctx, admit(ctx, open(ctx, rows, capacity), [%{request | budget: k + 1}]))
-        finish(next_steps(ctx, group, k))
+        # Keep the warmup row active even if the first token ends the sequence.
+        group = %{group | done: List.replace_at(group.done, 0, false)}
+        finish(next_steps(ctx, cached_rows(group, past), k))
       end
     end
   end
@@ -4318,7 +4388,7 @@ defmodule Transmuter.Generation do
   # ones for its valid rows and its token, and the mask of the chunk row also for the chunk,
   # before its token. The logits of each row are at its token, and those of the chunk row at
   # the last real token of the chunk.
-  defp step_inputs(ctx, state, tokens, counts, shape \\ 1) do
+  defp step_inputs(ctx, state, tokens, counts, shape \\ 1, steps \\ 1) do
     n = length(hd(tokens))
 
     cached? =
@@ -4329,10 +4399,15 @@ defmodule Transmuter.Generation do
 
     {ends, positions, offsets, logit_index, chunk_row} = step_layout(ctx, state, counts, n, shape)
 
+    # A decode loop keeps one width. Include the last write of the last iteration.
+    width =
+      if n == 1 and short_window?(ctx, state.capacity) and
+           Enum.max(ends) + steps - 1 <= @short_keys, do: @short_keys, else: state.capacity
+
     masks =
       for {past, valid, stop} <- Enum.zip([state.lengths, state.valid, ends]) do
         case ctx.mode do
-          :in_place -> [{1, stop}, {0, state.capacity - stop}]
+          :in_place -> [{1, stop}, {0, width - stop}]
           :append when cached? -> valid_runs(valid, state.capacity) ++ [{1, n}]
           :append -> [{1, n}]
           :grow -> [{1, past + n}]

@@ -2988,6 +2988,88 @@ defmodule Transmuter.GenerationBitsTest do
     end
   end
 
+  test "decode loops cross the short KV read width without moving or recompiling the buffers" do
+    prompts = for n <- [501, 503], do: for(i <- 1..n, do: rem(i * 37, 50))
+    ctx = apertus_context(apertus_form(:rank_1))
+    opts = Transmuter.TestBackend.compiler_opts()
+    reference = ctx |> Generation.compile(2, opts) |> Generation.generate(prompts, [0, 0])
+
+    ctx =
+      Generation.compile(%{ctx | max_capacity: 1024, growth_limit: 0, decode_steps: 4}, 2, opts)
+
+    assert ctx.key_windows?
+    loop = ctx.run_steps[4]
+    pid = self()
+
+    observe = fn inputs, static ->
+      if self() == pid do
+        width = Nx.axis_size(inputs["attention_mask"], 1)
+        capacity = Nx.axis_size(inputs["past_key_values.0.key"], 2)
+        past = inputs["transmuter.loop.lengths"] |> Nx.to_flat_list() |> Enum.max()
+        send(pid, {:window, past, width, capacity})
+      end
+
+      loop.(inputs, static)
+    end
+
+    ctx = put_in(ctx.run_steps[4], observe)
+    Generation.compile_steps(ctx, 2)
+    assert_received {:window, _, 512, 1024}
+    assert_received {:window, _, 1024, 1024}
+
+    id = make_ref()
+
+    :telemetry.attach(
+      id,
+      [:transmuter, :segment, :compile, :stop],
+      fn _, _, _, _ ->
+        if self() == pid, do: send(pid, id)
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(id) end)
+    rows = Generation.generate(ctx, prompts, [0, 0])
+    refute_received ^id
+
+    # The four-step loop first ends at 510. Its next call needs 514 keys.
+    assert_received {:window, 506, 512, 1024}
+    assert_received {:window, 510, 1024, 1024}
+
+    for {row, expected} <- Enum.zip(rows, reference) do
+      assert Enum.map(row, &hd/1) == Enum.map(expected, &hd/1)
+      assert Enum.all?(Enum.zip(row, expected), fn {[_, a], [_, b]} -> abs(a - b) < 1.0e-4 end)
+    end
+  end
+
+  test "the decoder keeps the full mask for a bias or another reader of the mask width" do
+    ctx = apertus_context(apertus_form(:rank_1))
+    model = ctx.model
+
+    biased =
+      replace_nodes(model, fn
+        %{op_type: "GroupQueryAttention"} = node ->
+          [%{node | input: Enum.take(node.input, 7) ++ ["", "", "", "bias"]}]
+
+        other ->
+          [other]
+      end)
+
+    biased = put_in(biased.static["bias"], host([0.0]))
+    width = %{model | outputs: model.outputs ++ ["mask_shape"]}
+
+    key = Generation.MergedDecoder.key_mask()
+    types = Map.put(model.input_types, key, model.input_types["attention_mask"])
+    extra = %{model | inputs: [key | model.inputs], input_types: types}
+
+    for decoder <- [biased, width, extra] do
+      compiled =
+        Generation.compile(%{ctx | model: decoder}, 1, Transmuter.TestBackend.compiler_opts())
+
+      refute compiled.key_windows?
+    end
+  end
+
   defp apertus_context(model) do
     repo = %{generation_config: %{}, config: %{"eos_token_id" => -1, "vocab_size" => 50}}
     Generation.context(repo, model, max_new_tokens: 16, token_logprobs: true)
