@@ -2205,6 +2205,21 @@ defmodule Transmuter.GenerationTest do
     requests = chats.(task)
     assert "transmuter.chunk_row" in ctx.model.inputs
 
+    # The first two positions of a ragged step are for the decoding rows.
+    # A zero in either padding position must not take the image feature.
+    merge = fn embeddings, features, indices, mask ->
+      send(self(), {:image_mask, Nx.to_flat_list(mask)})
+      ctx.merge.(embeddings, features, indices, mask)
+    end
+
+    zero = %{ctx | image_token: 0, merge: merge}
+    image = %{hd(requests) | prompt: [0, 7]} |> Map.put(:row, 1)
+    running = %{row: 0, prompt: [7], seed: 0, budget: 4}
+    group = Generation.next(zero, Generation.admit(zero, Generation.open(zero, 2), [running]))
+    joined = Generation.next(zero, Generation.admit(zero, group, [image]))
+    assert_received {:image_mask, [0, 0, 1, 0 | _]}
+    Generation.finish(joined)
+
     {group, shapes} =
       requests
       |> Enum.with_index()

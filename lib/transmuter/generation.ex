@@ -3809,9 +3809,9 @@ defmodule Transmuter.Generation do
   # A ragged step has one token per row (padding for each chunk row), then the padded chunks.
   defp step(ctx, state, parts, selection, shape \\ 1) do
     counts = Enum.map(parts, &length/1)
-    {tokens, segments, n} = step_tokens(parts, counts, shape)
+    {tokens, n} = step_tokens(parts, counts, shape, 0)
     {inputs, static} = step_inputs(ctx, state, tokens, counts, shape)
-    {inputs, state} = embed(ctx, state, inputs, tokens, segments)
+    {inputs, state} = embed(ctx, state, inputs, tokens, parts, counts, shape)
 
     # The selection takes the logits at the last real token of each row, which is this many
     # positions before the last position of the logits. With @logit_index, the logits have
@@ -3879,27 +3879,24 @@ defmodule Transmuter.Generation do
     }
   end
 
-  # The tokens of a step as the decoder takes them, {rows, n} or one sequence in a ragged step,
-  # the row and the tokens of each part of them in order, and the rows that the step writes
-  # after the write offset of :append.
-  defp step_tokens(parts, _counts, {:chunk, rows, width}) do
+  # Use the same layout for the tokens and the image feature positions.
+  defp step_tokens(parts, _counts, {:chunk, rows, width}, pad) do
     firsts =
-      for {part, r} <- Enum.with_index(parts), do: if(r in rows, do: 0, else: List.first(part, 0))
+      for {part, r} <- Enum.with_index(parts),
+          do: if(r in rows, do: pad, else: List.first(part, pad))
 
     chunks =
-      for row <- rows do
+      Enum.flat_map(rows, fn row ->
         part = Enum.at(parts, row)
-        {row, part ++ List.duplicate(0, width - length(part))}
-      end
+        part ++ List.duplicate(pad, width - length(part))
+      end)
 
-    segments = for {token, r} <- Enum.with_index(firsts), do: {r, [token]}
-    {[firsts ++ Enum.flat_map(chunks, &elem(&1, 1))], segments ++ chunks, width + 1}
+    {[firsts ++ chunks], width + 1}
   end
 
-  defp step_tokens(parts, counts, width) do
+  defp step_tokens(parts, counts, width, pad) do
     n = max(width, Enum.max(counts))
-    tokens = Enum.map(parts, &(&1 ++ List.duplicate(0, n - length(&1))))
-    {tokens, Enum.with_index(tokens, &{&2, &1}), n}
+    {Enum.map(parts, &(&1 ++ List.duplicate(pad, n - length(&1)))), n}
   end
 
   # The column of the buffers where each row writes the first token of a step: the write offset
@@ -3911,35 +3908,32 @@ defmodule Transmuter.Generation do
   # with image tokens, the features of the images replace their embeddings. The cursor of
   # a row is the index of the features of its next image token and the end of its features,
   # so the image tokens after its prompt, which the row generates, keep their embeddings.
-  # The `segments` give the row of each part of the tokens, in their order.
-  defp embed(%{embed: nil}, state, inputs, _tokens, _segments), do: {inputs, state}
+  # Only real tokens can consume features, even when the image token is zero.
+  defp embed(%{embed: nil}, state, inputs, _tokens, _parts, _counts, _shape), do: {inputs, state}
 
-  defp embed(ctx, state, inputs, tokens, segments) do
+  defp embed(ctx, state, inputs, tokens, parts, counts, shape) do
     embeds = ctx.embed.(tokens)
 
     {entries, cursors} =
-      Enum.flat_map_reduce(segments, state.cursors, fn {row, ids}, cursors ->
-        {entries, cursor} =
-          Enum.map_reduce(ids, Enum.at(cursors, row), fn
-            id, {next, stop} when id == ctx.image_token and next < stop ->
-              {{next, 1}, {next + 1, stop}}
+      Enum.zip_with(parts, state.cursors, fn ids, cursor ->
+        Enum.map_reduce(ids, cursor, fn
+          id, {next, stop} when id == ctx.image_token and next < stop ->
+            {{next, 1}, {next + 1, stop}}
 
-            _id, cursor ->
-              {{0, 0}, cursor}
-          end)
-
-        {entries, List.replace_at(cursors, row, cursor)}
+          _id, cursor ->
+            {{0, 0}, cursor}
+        end)
       end)
+      |> Enum.unzip()
 
     embeds =
       if state.features == nil or cursors == state.cursors do
         embeds
       else
-        shape = {length(tokens), length(hd(tokens))}
-        index = for {index, _mask} <- entries, do: index
-        mask = for {_index, mask} <- entries, do: mask
-        index = index |> Nx.tensor(type: :s32, backend: Nx.BinaryBackend) |> Nx.reshape(shape)
-        mask = mask |> Nx.tensor(type: :u8, backend: Nx.BinaryBackend) |> Nx.reshape(shape)
+        {packed, _} = step_tokens(entries, counts, shape, {0, 0})
+        {index, mask} = packed |> Enum.map(&Enum.unzip/1) |> Enum.unzip()
+        index = Nx.tensor(index, type: :s32, backend: Nx.BinaryBackend)
+        mask = Nx.tensor(mask, type: :u8, backend: Nx.BinaryBackend)
         merged = ctx.merge.(embeds, state.features, index, mask)
         release([embeds], [merged])
         merged
