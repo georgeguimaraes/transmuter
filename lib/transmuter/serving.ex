@@ -380,6 +380,8 @@ defmodule Transmuter.Serving do
     steps = Map.get(shapes, :steps, %{})
     step = &Map.get(steps, &1, {%{}, %{}})
     prepare = Map.get(shapes, :prepare, fn inputs, _size -> inputs end)
+    # A task can inspect the original mask before the decoder step replaces it.
+    wrap = opts[:wrap_batch]
 
     given =
       for {_key, {inputs, static}} <- steps,
@@ -401,8 +403,10 @@ defmodule Transmuter.Serving do
           {inputs, static} = step.(key)
           model_inputs = &(&1 |> prepare.(&2) |> Map.merge(fixed) |> Map.merge(inputs))
           template = model_inputs.(templates[key], batch_size)
-          run = Transmuter.compile(model, template, [static_inputs: static] ++ defn_options)
-          &run.(model_inputs.(&1, &2))
+          options = [static_inputs: static] ++ defn_options
+          run = Transmuter.compile(model, template, options)
+          forward = &run.(model_inputs.(&1, &2))
+          if wrap, do: wrap.(model, template, options, forward), else: forward
         end
 
         lookup = batch_lookup(keys, templates, compile)

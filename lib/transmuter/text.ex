@@ -97,6 +97,8 @@ defmodule Transmuter.Text do
 
     * `:prompt` - the instruction before the query. The default is the prompt of `default_prompt_name` in `config_sentence_transformers.json`, else no prompt. A sequence classification model gets it at the start of the query, and a causal language model as the system message.
 
+    * `:prefix_length` - an optional positive number of tokens for a causal reranker with explicit positions and a growing key and value cache. Set `:batch_size` in `:compile` to at least 2 to use this option. Each batch computes the prefix once if all real rows start with the same tokens and each has a token after the prefix. Otherwise the serving runs the full sequences. The serving keeps no cache between batches. This option adds two compiled programs per eligible sequence length. Rounding can change scores slightly.
+
     * `:scores_function` - `:sigmoid` or `:none` for the logits. The default is `activation_fn` in `config_sentence_transformers.json`, else `sentence_transformers.activation_fn` or `sbert_ce_default_activation_function` in `config.json`, else `:sigmoid`.
 
     * `:top_k` - the number of results, or `nil` (the default) for all.

@@ -894,6 +894,62 @@ defmodule Transmuter.TextLargeModelTest do
         do: assert_in_delta(result.score, expected, 1.0e-3)
   end
 
+  @tag :large_model
+  test "causal ranking reuses only a common prefix before every scoring token" do
+    source = {:hf, "onnx-community/Qwen3-Reranker-0.6B-ONNX"}
+    opts = [variant: :q4, compile: [batch_size: 3, sequence_length: 128]] ++ @opts
+    shared = Transmuter.Text.text_ranking(source, [prefix_length: 88] ++ opts)
+    full = Transmuter.Text.text_ranking(source, opts)
+    name = __MODULE__.Ranking
+    start_supervised!({Nx.Serving, serving: full, name: name, batch_timeout: 0})
+
+    long = String.duplicate("How many people live in Berlin? ", 5)
+    documents = ["Berlin is in Germany.", String.duplicate("London ", 100)]
+    same = %{query: long, documents: documents}
+    short = %{query: "Berlin?", documents: ["City", "City"]}
+
+    different = [
+      %{query: long, documents: ["Berlin"]},
+      %{query: String.duplicate("How many people live in London? ", 5), documents: ["London"]}
+    ]
+
+    # Count the forwards in the inline caller. A shared batch must run the prefix
+    # and suffix once each. A full forward must run only once.
+    id = make_ref()
+
+    :telemetry.attach(
+      id,
+      [:transmuter, :call, :stop],
+      fn _, _, _, pid ->
+        if self() == pid, do: send(pid, id)
+      end,
+      self()
+    )
+
+    on_exit(fn -> :telemetry.detach(id) end)
+
+    for {input, calls} <- [
+          {same, 2},
+          {short, 1},
+          {different, 1},
+          {%{same | documents: ["Berlin"]}, 1}
+        ] do
+      expected = Nx.Serving.batched_run(name, input)
+      result = Nx.Serving.run(shared, input)
+      for _ <- 1..calls, do: assert_received(^id)
+      refute_received ^id
+
+      assert length(List.wrap(result)) == length(List.wrap(expected))
+
+      for {a, b} <- Enum.zip(List.wrap(result), List.wrap(expected)) do
+        assert Enum.map(a.results, & &1.index) == Enum.map(b.results, & &1.index)
+
+        for {x, y} <- Enum.zip(a.results, b.results),
+            do: assert_in_delta(x.score, y.score, 1.0e-3)
+      end
+    end
+  end
+
   # Apertus decomposes xIELU into Softplus, Exp, Min and Where, and its q4 export has QK norm,
   # GroupQueryAttention and MatMulNBits. The reference is the greedy text of ONNX Runtime on
   # the q4 export, see test/support/pipeline_references.py. The model file is 811 MB.
