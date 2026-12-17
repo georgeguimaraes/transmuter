@@ -855,7 +855,7 @@ defmodule Transmuter.Serving do
     end)
     |> generation_postprocessing(
       ctx.model[:source],
-      {decoder(task, tokenizer), postprocess},
+      {if(stream?, do: decoder(task, tokenizer)), postprocess},
       stream?,
       {opts[:stream_done], ctx.token_logprobs?}
     )
@@ -966,8 +966,24 @@ defmodule Transmuter.Serving do
 
   @doc false
   # The :decode of the task, else the decode of the tokenizer without the special tokens.
-  def decoder(task, tokenizer),
-    do: Map.get_lazy(task, :decode, fn -> &Tokenizer.decode(tokenizer, &1) end)
+  def decoder(task, tokenizer = %Tokenizer{}) do
+    decode = Map.get_lazy(task, :decode, fn -> &Tokenizer.decode(tokenizer, &1) end)
+
+    hex = ~c"0123456789ABCDEFabcdef"
+
+    bytes =
+      for high <- hex,
+          low <- hex,
+          name = <<"<0x", high, low, ">">>,
+          id = Tokenizer.token_to_id(tokenizer, name),
+          Tokenizer.decode(tokenizer, [id]) != name,
+          into: MapSet.new(),
+          do: id
+
+    if MapSet.size(bytes) == 0, do: decode, else: {decode, bytes}
+  end
+
+  def decoder(%{decode: decode}, _tokenizer), do: decode
 
   defp generation_postprocessing(serving, source, {decode, postprocess}, stream?, flags) do
     if stream? do
@@ -1013,7 +1029,16 @@ defmodule Transmuter.Serving do
   # `decode` turns the pending token ids into text. `finish` gets the output tokens and the
   # monotonic time of the first token when the stream ends or halts.
   def stream_text(stream, decode, summary, {done?, logprobs?}, finish \\ fn _ -> :ok end) do
-    state = %{ids: [], logprobs: [], count: 0, sent: 0, finished?: false, first: nil}
+    state = %{
+      ids: [],
+      logprobs: [],
+      count: 0,
+      sent: 0,
+      finished?: false,
+      first: nil,
+      bytes?: false
+    }
+
     logprob = if logprobs?, do: &[Nx.to_number(&1.logprob[0])], else: fn _event -> [] end
 
     Stream.transform(
@@ -1040,8 +1065,7 @@ defmodule Transmuter.Serving do
               %{state | ids: state.ids ++ [token], logprobs: logprobs, count: count, first: first}
             end
 
-          text = state.ids |> decode.() |> binary_slice(state.sent..-1//1)
-          {chunk, state} = chunk(text, finished?, state)
+          {chunk, state} = stream_chunk(decode, token, finished?, state)
 
           done =
             if finished? and done?, do: [{:done, done(summary, state, logprobs?)}], else: []
@@ -1055,6 +1079,23 @@ defmodule Transmuter.Serving do
   defp done(summary, state, logprobs?) do
     result = %{token_summary: Map.put(summary, :output, state.count)}
     token_logprobs(result, Enum.reverse(state.logprobs), logprobs?)
+  end
+
+  # ByteFallback replaces the whole run when one byte is incomplete. A space,
+  # newline or CJK character in the run can still change. Skipped tokens do not
+  # end the run, so wait for a visible non-byte token or the end of the stream.
+  defp stream_chunk({decode, bytes}, token, finished?, state) do
+    if not finished? and
+         (token in bytes or (state.bytes? and (token < 0 or decode.([token]) == ""))) do
+      {"", %{state | bytes?: true}}
+    else
+      stream_chunk(decode, token, finished?, %{state | bytes?: false})
+    end
+  end
+
+  defp stream_chunk(decode, _token, finished?, state) do
+    text = state.ids |> decode.() |> binary_slice(state.sent..-1//1)
+    chunk(text, finished?, state)
   end
 
   defp chunk(text, finished?, state) do
