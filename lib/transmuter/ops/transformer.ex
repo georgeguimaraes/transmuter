@@ -651,16 +651,10 @@ defmodule Transmuter.Ops.Transformer do
           Nx.concatenate([tokens, from_heads(chunk)], axis: 1)
 
         offsets ->
-          # A shorter mask bounds only the reads. Absolute positions and both full
-          # buffers, including the new keys and values, survive the step.
-          width = if window, do: Nx.axis_size(window, 1), else: capacity
-
-          read = fn t ->
-            if width < capacity, do: Nx.slice_along_axis(t, 0, width, axis: 2), else: t
-          end
+          width = if window && Nx.axis_size(window, 1) < capacity, do: Nx.axis_size(window, 1)
 
           node
-          |> attend_sequences(q, read.(present_k), read.(present_v), offsets, attention_bias)
+          |> attend_sequences(q, present_k, present_v, offsets, attention_bias, width)
           |> from_heads()
       end
 
@@ -708,11 +702,11 @@ defmodule Transmuter.Ops.Transformer do
   # lengths do not hide: the keys after the position of a query and before the lengths, at
   # most S - 1 of them, and the keys of the window. So with one query row and no window, there
   # is no bias.
-  defp attend_sequences(node, q, k, v, offsets, attention_bias) do
+  defp attend_sequences(node, q, k, v, offsets, attention_bias, width \\ nil) do
     {b, _heads, s, _head_size} = Nx.shape(q)
     offsets = Nx.as_type(offsets, :s32)
     positions = query_positions(s, Nx.reshape(offsets, {b, 1, 1, 1}))
-    keys = key_positions(Nx.axis_size(k, 2))
+    keys = key_positions(width || Nx.axis_size(k, 2))
     window = attr(node, "local_window_size", -1)
     after_query = s - 1
 
@@ -731,8 +725,19 @@ defmodule Transmuter.Ops.Transformer do
       lengths: Nx.add(offsets, s)
     }
 
-    attend(q, k, v, opts)
+    # cuDNN needs a bias with the same width as the keys.
+    if opts.bias do
+      {k, v} = read_keys(k, v, width)
+      attend(q, k, v, opts)
+    else
+      attend(q, k, v, Map.put(opts, :read_width, width))
+    end
   end
+
+  defp read_keys(k, v, nil), do: {k, v}
+
+  defp read_keys(k, v, width),
+    do: {Nx.slice_along_axis(k, 0, width, axis: 2), Nx.slice_along_axis(v, 0, width, axis: 2)}
 
   # Writes new {B, N, S, H} into a {R, N, capacity, H} buffer: token j of sequence i goes to the
   # buffer of token_rows[i][j], at the row writes[i][j], and the other rows keep the past. In
@@ -835,7 +840,9 @@ defmodule Transmuter.Ops.Transformer do
     attention =
       struct!(
         Attention,
-        opts |> Map.take([:scale, :softcap, :causal]) |> Map.put(:masks, Keyword.keys(masks))
+        opts
+        |> Map.take([:scale, :softcap, :causal, :read_width])
+        |> Map.put(:masks, Keyword.keys(masks))
       )
 
     args = [q, k, v | Keyword.values(masks)]
@@ -868,6 +875,10 @@ defmodule Transmuter.Ops.Transformer do
   end
 
   defp attention(attention, [q, k, v | masks]) do
+    # cuDNN reads only the live keys. Slice inside the default function so XLA
+    # does not copy both prefixes before each cuDNN call.
+    {k, v} = read_keys(k, v, attention.read_width)
+
     opts =
       attention
       |> Map.take([:scale, :softcap, :causal])

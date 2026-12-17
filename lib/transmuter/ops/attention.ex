@@ -7,7 +7,7 @@ defmodule Transmuter.Ops.Attention do
   The cuDNN targets return a u8 workspace after the attention, which XLA sizes for the cuDNN graph from an empty one, so the block has an empty u8 workspace `{0}` as its second output.
   """
 
-  defstruct [:scale, :softcap, :causal, masks: []]
+  defstruct [:scale, :softcap, :causal, :read_width, masks: []]
 
   alias EXLA.CustomCall.Spec
 
