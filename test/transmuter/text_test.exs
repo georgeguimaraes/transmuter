@@ -913,6 +913,14 @@ defmodule Transmuter.TextLargeModelTest do
       %{query: String.duplicate("How many people live in London? ", 5), documents: ["London"]}
     ]
 
+    six = %{same | documents: documents ++ ["A", "Berlin", "Paris", "Germany"]}
+    other = %{six | query: String.duplicate("How many people live in Paris? ", 5)}
+
+    split = [
+      %{same | documents: documents ++ ["Berlin"]},
+      %{other | documents: ["Paris", "UK", "France"]}
+    ]
+
     # Count the forwards in the inline caller. A shared batch must run the prefix
     # and suffix once each. A full forward must run only once.
     id = make_ref()
@@ -930,6 +938,10 @@ defmodule Transmuter.TextLargeModelTest do
 
     for {input, calls} <- [
           {same, 2},
+          {six, 3},
+          {%{six | documents: six.documents ++ ["Munich"]}, 4},
+          {split, 4},
+          {%{same | documents: documents ++ ["Munich", "France"]}, 3},
           {short, 1},
           {different, 1},
           {%{same | documents: ["Berlin"]}, 1}
@@ -939,14 +951,32 @@ defmodule Transmuter.TextLargeModelTest do
       for _ <- 1..calls, do: assert_received(^id)
       refute_received ^id
 
-      assert length(List.wrap(result)) == length(List.wrap(expected))
+      assert_ranking(result, expected)
+    end
 
-      for {a, b} <- Enum.zip(List.wrap(result), List.wrap(expected)) do
-        assert Enum.map(a.results, & &1.index) == Enum.map(b.results, & &1.index)
+    # A full request stays on one queue. Neither its cache nor its row order
+    # may depend on which request the serving sees first.
+    shared_name = __MODULE__.SharedRanking
+    start_supervised!({Nx.Serving, serving: shared, name: shared_name, batch_timeout: 0})
+    inputs = [six, other, six]
 
-        for {x, y} <- Enum.zip(a.results, b.results),
-            do: assert_in_delta(x.score, y.score, 1.0e-3)
-      end
+    tasks =
+      for input <- inputs, do: Task.async(fn -> Nx.Serving.batched_run(shared_name, input) end)
+
+    for {task, input} <- Enum.zip(tasks, inputs) do
+      expected = Nx.Serving.batched_run(name, input)
+      assert_ranking(Task.await(task, 60_000), expected)
+    end
+  end
+
+  defp assert_ranking(result, expected) do
+    assert length(List.wrap(result)) == length(List.wrap(expected))
+
+    for {a, b} <- Enum.zip(List.wrap(result), List.wrap(expected)) do
+      assert Enum.map(a.results, & &1.index) == Enum.map(b.results, & &1.index)
+
+      for {x, y} <- Enum.zip(a.results, b.results),
+          do: assert_in_delta(x.score, y.score, 1.0e-3)
     end
   end
 

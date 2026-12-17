@@ -146,6 +146,7 @@ defmodule Transmuter.Serving do
       end)
 
     encode_opts = opts[:encode_options] || []
+    pack = opts[:pack_batch]
 
     # Nx.Serving joins the outputs of all batches. Token outputs need one common length.
     group_size =
@@ -165,7 +166,12 @@ defmodule Transmuter.Serving do
         for tensors <- batches,
             do: {tensors, {:sequence_length, Nx.axis_size(tensors["input_ids"], 1)}}
 
-      {groups, rows, order}
+      with [{tensors, key}] when not is_nil(pack) and is_nil(order) <- groups,
+           packed when is_map(packed) <- pack.(tensors, batch_size) do
+        {[{packed, key}], rows, {:packed, Nx.axis_size(tensors["input_ids"], 0)}}
+      else
+        _ -> {groups, rows, order}
+      end
     end
 
     steps =
@@ -507,6 +513,10 @@ defmodule Transmuter.Serving do
   defp batch_lookup(keys, _templates, compile) do
     runs = Map.new(keys, &{&1, compile.(&1)})
     &Map.fetch!(runs, &1)
+  end
+
+  defp output_rows(outputs, {:packed, count}) do
+    outputs |> Map.new(fn {name, t} -> {name, Nx.flatten(t)} end) |> output_rows(0..(count - 1))
   end
 
   defp output_rows(outputs, order) do

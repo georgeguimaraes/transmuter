@@ -59,8 +59,17 @@ defmodule Transmuter.Text.TextRanking do
       tokenizer,
       [fixed_output: true] ++ opts,
       fn outputs, inputs ->
-        scores = score.(outputs["logits"], inputs["attention_mask"])
-        %{score: Serving.scores(scores, ranking.scores_function)}
+        scores =
+          case inputs["attention_mask"] do
+            %Nx.Tensor{shape: {batch, groups, length}} = mask ->
+              flat = score.(outputs["logits"], Nx.reshape(mask, {:auto, length}))
+              Nx.reshape(Serving.scores(flat, ranking.scores_function), {batch, groups})
+
+            mask ->
+              score.(outputs["logits"], mask) |> Serving.scores(ranking.scores_function)
+          end
+
+        %{score: scores}
       end,
       fn rows, _items ->
         results =
@@ -86,12 +95,38 @@ defmodule Transmuter.Text.TextRanking do
 
     opts =
       if compatible? do
+        # Keep full vocabulary outputs bounded to one model batch.
+        opts =
+          case model.output_types["logits"] do
+            {_, [_, _, classes]} when classes in [1, 2] ->
+              Keyword.put(opts, :pack_batch, &pack(&1, &2, width))
+
+            _ ->
+              opts
+          end
+
         Keyword.put(opts, :wrap_batch, &prefix_batch(&1, &2, &3, &4, pairs, width))
       else
         opts
       end
 
     {%{model | outputs: ["logits"]}, opts}
+  end
+
+  # Nx.Serving sends a full batch to one partition without splitting it. Pack
+  # consecutive model batches on a second axis so the cache stays in that task.
+  defp pack(tensors, batch, width) do
+    {rows, length} = Nx.shape(tensors["input_ids"])
+
+    if batch > 1 and rows > batch and length > width and
+         shared?(tensors, rows, width) do
+      padding = Integer.mod(-rows, batch)
+
+      Map.new(tensors, fn {name, t} ->
+        padded = Nx.pad(t, 0, [{0, padding, 0}, {0, 0, 0}])
+        {name, Nx.reshape(padded, {batch, :auto, length})}
+      end)
+    end
   end
 
   defp prefix_batch(model, template, options, forward, pairs, width) do
@@ -102,10 +137,12 @@ defmodule Transmuter.Text.TextRanking do
       suffix = compile_suffix(model, template, pairs, width, options)
 
       fn inputs, size ->
-        if size > 1 and shared?(inputs, size, width) do
-          ids = inputs["input_ids"]
-          cache = prefill.(Nx.slice(ids, [0, 0], [1, width]))
-          suffix.(cache, Nx.slice_along_axis(ids, width, length - width, axis: 1))
+        ids = inputs["input_ids"]
+
+        # Only pack/3 can add a batch axis. It checked all rows together before
+        # Nx.Serving received them. Ordinary batches can mix different callers.
+        if Nx.rank(ids) == 3 or (size > 1 and shared?(inputs, size, width)) do
+          run_suffixes(ids, batch, width, prefill, suffix)
         else
           forward.(inputs, size)
         end
@@ -113,6 +150,20 @@ defmodule Transmuter.Text.TextRanking do
     else
       forward
     end
+  end
+
+  defp run_suffixes(ids, batch, width, prefill, suffix) do
+    length = Nx.axis_size(ids, -1)
+    ids = Nx.reshape(ids, {:auto, length})
+    cache = prefill.(Nx.slice(ids, [0, 0], [1, width]))
+
+    logits =
+      for start <- 0..(Nx.axis_size(ids, 0) - 1)//batch do
+        tokens = Nx.slice(ids, [start, width], [batch, length - width])
+        suffix.(cache, tokens)["logits"]
+      end
+
+    %{"logits" => Nx.concatenate(logits)}
   end
 
   defp cache_pair?(model, {past, present}) do
