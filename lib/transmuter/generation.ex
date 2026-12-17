@@ -4590,8 +4590,7 @@ defmodule Transmuter.Generation do
       scores =
         logits
         |> Nx.divide(settings.temperature)
-        |> top_k(settings.top_k)
-        |> top_p(settings.top_p)
+        |> sampling_scores(settings.top_k, settings.top_p)
 
       {scores, sample(scores, key)}
     else
@@ -4694,23 +4693,40 @@ defmodule Transmuter.Generation do
     {values, Nx.take_along_axis(Nx.reshape(indices, flat), at, axis: -1)}
   end
 
-  defp top_k(logits, k) when k > 0 and k < elem(logits.shape, 0) do
+  @doc false
+  def sampling_scores(logits, k, p) when k > 0 and k < elem(logits.shape, 0) do
     {values, _} = largest(logits, k)
-    Nx.select(Nx.less(logits, values[-1]), Nx.Constants.neg_infinity(:f32), logits)
+    kth = values[-1]
+
+    cutoff =
+      if p < 1.0 do
+        # The sorted row after top-k starts with values. Only ties at the cutoff
+        # survive after them. Keep the full width for the same f32 reductions.
+        count = Nx.sum(Nx.greater_equal(logits, kth))
+        ranks = Nx.add(Nx.iota({Nx.size(logits) - k}), k)
+        tail = Nx.select(Nx.less(ranks, count), kth, Nx.Constants.neg_infinity(:f32))
+        Nx.max(kth, top_p_cutoff(Nx.concatenate([values, tail]), p))
+      else
+        kth
+      end
+
+    remove(logits, Nx.less(logits, cutoff))
   end
 
-  defp top_k(logits, _k), do: logits
+  def sampling_scores(logits, _k, p) when p < 1.0 do
+    cutoff = top_p_cutoff(Nx.sort(logits, direction: :desc), p)
+    remove(logits, Nx.less(logits, cutoff))
+  end
 
-  # Keeps the most likely tokens whose probabilities add up to p, and always the first one.
-  defp top_p(logits, p) when p < 1.0 do
-    sorted = Nx.sort(logits, direction: :desc)
+  def sampling_scores(logits, _k, _p), do: logits
+
+  # Keep at least the most likely token and all ties at the last retained score.
+  defp top_p_cutoff(sorted, p) do
     probabilities = Serving.softmax(sorted)
     before = Nx.subtract(Nx.cumulative_sum(probabilities), probabilities)
     last = before |> Nx.less(p) |> Nx.sum() |> Nx.subtract(1) |> Nx.max(0)
-    Nx.select(Nx.less(logits, Nx.take(sorted, last)), Nx.Constants.neg_infinity(:f32), logits)
+    Nx.take(sorted, last)
   end
-
-  defp top_p(logits, _p), do: logits
 
   # The Gumbel-max trick samples from the softmax of the logits.
   defp sample(logits, key) do

@@ -3447,6 +3447,32 @@ defmodule Transmuter.GenerationBitsTest do
     refute freed?(host)
   end
 
+  test "top-p counts every tie at the top-k cutoff and keeps the original token positions" do
+    inf = :neg_infinity
+
+    # The highest token has more than half the mass with two runners-up but less with four.
+    logits =
+      Nx.tensor([
+        [1.0, 0.0, 2.0, 1.0, 1.0, 0.0, 1.0],
+        [1.0, 0.0, 3.0, 1.0, 1.0, 0.0, 1.0],
+        [inf, 1.0, inf, inf, inf, 1.0, inf]
+      ])
+
+    filter =
+      Nx.Defn.jit(
+        fn rows ->
+          rows |> Nx.vectorize(:rows) |> Generation.sampling_scores(3, 0.5) |> Nx.devectorize()
+        end,
+        Transmuter.TestBackend.compiler_opts()
+      )
+
+    assert Nx.to_list(filter.(logits)) == [
+             [1.0, inf, 2.0, 1.0, 1.0, inf, 1.0],
+             [inf, inf, 3.0, inf, inf, inf, inf],
+             [inf, 1.0, inf, inf, inf, 1.0, inf]
+           ]
+  end
+
   # The two stages of largest/2 give the values and indices of Nx.top_k, in the compiled
   # programs of the test backend. Ties take the lower index first in one chunk and across
   # chunks. The last chunk of a row of 5123 values (chunks of 128) has 3 values, fewer than
