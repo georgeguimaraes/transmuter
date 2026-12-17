@@ -719,7 +719,7 @@ defmodule Transmuter.Fusion do
   @doc """
   Merges the matmuls of a moved model that read one input, such as q, k and v, or gate and up, into one matmul over the concatenated weights and a `Split` of its output. The weights concatenate once, here, so a compiled step does not concatenate them on each call, as the dot merger of XLA does with weights that are arguments.
 
-  A matmul merges when it reads a non-empty input that another merged matmul also reads, and its weight is a float param of 2 axes that no other node, subgraph or graph output reads. A `MatMul` reads a `{K, N}` weight. A `MatMulNBits` reads the `{N, K}` float weight of `Transmuter.move/2`, with no bias. The matmuls of a group have one op type, one weight type and one K. `evaluate` finishes each merged weight on the device. The merged node keeps the name of the first matmul and lists the matmuls that it replaces under the key `transmuter.fused`.
+  A matmul merges when it reads a non-empty input that another merged matmul also reads, and its weight is a float or packed Q4 param of 2 axes that no other node, subgraph or graph output reads. A `MatMul` reads a `{K, N}` weight. A `MatMulNBits` reads the `{N, K}` weight of `Transmuter.move/2`, with no bias. The matmuls of a group have one op type, one weight type and one K. Packed weights must also have the same group size and the same types for the scales and biases. `evaluate` finishes each merged weight on the device. The merged node keeps the name of the first matmul and lists the matmuls that it replaces under the key `transmuter.fused`.
   """
   def matmuls(model, evaluate) do
     uses = use_counts(model)
@@ -730,6 +730,12 @@ defmodule Transmuter.Fusion do
       |> Enum.group_by(&merge_key(&1, model))
       |> Map.values()
       |> Enum.filter(&match?([_, _ | _], &1))
+      |> Enum.reject(fn [first | _] ->
+        {weight, output} = merged_names(first)
+
+        Map.has_key?(uses, output) or Map.has_key?(uses, weight) or
+          Map.has_key?(model.params, weight)
+      end)
 
     # The model leaves the params, so the weights of a group have no reference after their
     # merge, and a garbage collection frees them before the next group concatenates. The device
@@ -788,7 +794,18 @@ defmodule Transmuter.Fusion do
 
   defp mergeable?(node, model, uses) do
     projection?(node, model, uses) and
-      Nx.Type.float?(Nx.type(model.params[Enum.at(node.input, 1)]))
+      weight_format(node.op_type, model.params[Enum.at(node.input, 1)]) != nil
+  end
+
+  defp weight_format("MatMulNBits", %{
+         type: {:s, 4},
+         data: %{quantization_config: %{mode: "affine", transpose: nil} = config}
+       }) do
+    {:q4, config.group_size, Nx.type(config.scales), Nx.type(config.biases)}
+  end
+
+  defp weight_format(_, weight) do
+    if Nx.Type.float?(Nx.type(weight)), do: Nx.type(weight)
   end
 
   defp projection?(node = %{input: [a, w | rest]}, model, uses) do
@@ -810,21 +827,23 @@ defmodule Transmuter.Fusion do
   # A MatMul contracts the first axis of its weight, and a MatMulNBits the last.
   defp merge_key(node = %{input: [a, w | _]}, model) do
     weight = model.params[w]
-    {node.op_type, a, Nx.type(weight), Nx.axis_size(weight, contraction(node))}
+
+    {node.op_type, a, weight_format(node.op_type, weight),
+     Nx.axis_size(weight, contraction(node))}
   end
 
   defp contraction(%{op_type: "MatMul"}), do: 0
   defp contraction(%{op_type: "MatMulNBits"}), do: 1
 
+  defp merged_names(node) do
+    {Enum.at(node.input, 1) <> ":merged", hd(node.output) <> ":merged"}
+  end
+
   defp merge(group = [first | _], params, evaluate) do
     weights = Enum.map(group, &params[Enum.at(&1.input, 1)])
     axis = 1 - contraction(first)
     sizes = Enum.map(weights, &Nx.axis_size(&1, axis))
-    name = Enum.at(first.input, 1) <> ":merged"
-    output = hd(first.output) <> ":merged"
-
-    if Map.has_key?(params, name),
-      do: raise(ArgumentError, "the model already has a param #{name}")
+    {name, output} = merged_names(first)
 
     merged = %{
       first
@@ -844,10 +863,15 @@ defmodule Transmuter.Fusion do
       ]
     }
 
+    weight =
+      if Nx.Type.float?(Nx.type(hd(weights))),
+        do: Nx.concatenate(weights, axis: axis),
+        else: Transmuter.EMLX.concatenate_weights(weights)
+
     params =
       params
       |> Map.drop(Enum.map(group, &Enum.at(&1.input, 1)))
-      |> Map.put(name, evaluate.(Nx.concatenate(weights, axis: axis)))
+      |> Map.put(name, evaluate.(weight))
 
     # The merged node and the Split take the place of the first matmul, and the others go.
     replacements = [

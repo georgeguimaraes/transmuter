@@ -149,6 +149,22 @@ if Code.ensure_loaded?(EMLX.Quantization) do
     end
 
     @doc false
+    def concatenate_weights(weights = [first | _]) do
+      join = fn part ->
+        weights |> Enum.map(part) |> Nx.concatenate() |> EMLX.Backend.from_nx()
+      end
+
+      EMLX.Quantization.quantized_tensor(
+        join.(&EMLX.Backend.to_nx(&1.data.ref)),
+        join.(& &1.data.quantization_config.scales),
+        join.(& &1.data.quantization_config.biases),
+        {Enum.sum_by(weights, &Nx.axis_size(&1, 0)), Nx.axis_size(first, 1)},
+        type: Nx.type(first),
+        group_size: first.data.quantization_config.group_size
+      )
+    end
+
+    @doc false
     def take_weight(weight = %Nx.Tensor{data: %{quantization_config: nil}}, indices, axis),
       do: evaluate(Nx.take(weight, indices, axis: axis))
 
