@@ -10,6 +10,8 @@ defmodule Transmuter.Text do
 
   The tasks that run the model once also run the exports of decoders whose graph takes a KV cache, such as `onnx-community/Qwen3-Embedding-0.6B-ONNX`. The decoder runs once over the text, with an empty cache (see `Transmuter.Generation.prompt_inputs/3`).
 
+  Text classification, zero-shot classification, ranking and pooled embeddings group rows by token count when a call needs several batches. This grouping requires an attention mask and several configured sequence lengths. The serving fills the longest batches first and returns results in input order.
+
   ## Options
 
   All tasks take these options:

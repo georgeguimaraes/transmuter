@@ -62,7 +62,8 @@ defmodule Transmuter.TextTest do
     end
 
     before = owned.()
-    for _run <- 1..3, do: Nx.Serving.run(serving, "The cat sat on the mat")
+    texts = ["The cat sat on the mat", String.duplicate("word ", 40), "A dog"]
+    for _run <- 1..3, do: Nx.Serving.run(serving, texts)
     assert owned.() == before
   end
 
@@ -72,6 +73,82 @@ defmodule Transmuter.TextTest do
     serving = Transmuter.Text.text_embedding({:hf, "Xenova/all-MiniLM-L6-v2"}, @opts)
     %{embedding: embedding} = Nx.Serving.run(serving, text)
     assert_all_close(embedding[0..3], [0.0529, -0.0371, 0.0714, 0.0049])
+  end
+
+  test "ranking fills short batches and restores document indices across queries" do
+    source = {:hf, "Xenova/ms-marco-MiniLM-L-6-v2"}
+    opts = [compile: [batch_size: 3, sequence_length: [16, 64]]] ++ @opts
+    serving = Transmuter.Text.text_ranking(source, opts)
+
+    requests = [
+      %{
+        query: "Capital of France?",
+        documents: ["London", "Paris " <> String.duplicate("France ", 30)]
+      },
+      %{query: "Capital of England?", documents: ["Paris", "London", "Madrid"]}
+    ]
+
+    start_supervised!({Nx.Serving, serving: serving, name: __MODULE__.Rank, batch_timeout: 1})
+    expected = Enum.map(requests, &Nx.Serving.batched_run(__MODULE__.Rank, &1))
+    {batches, _} = serving.client_preprocessing.(requests)
+
+    assert Enum.map(batches, &{&1.key, &1.size}) ==
+             [
+               {{:sequence_length, 64}, 3},
+               {{:sequence_length, 16}, 3}
+             ]
+
+    for result <- [
+          Nx.Serving.run(serving, requests),
+          Nx.Serving.batched_run(__MODULE__.Rank, requests)
+        ] do
+      assert length(result) == length(expected)
+
+      for {actual, reference} <- Enum.zip(result, expected) do
+        assert Enum.map(actual.results, & &1.index) == Enum.map(reference.results, & &1.index)
+
+        for {a, b} <- Enum.zip(actual.results, reference.results),
+            do: assert_in_delta(a.score, b.score, 1.0e-3)
+      end
+    end
+  end
+
+  test "unpooled embeddings keep one token dimension across batches" do
+    serving =
+      Transmuter.Text.text_embedding(
+        {:hf, "Xenova/all-MiniLM-L6-v2"},
+        [
+          output_pool: nil,
+          embedding_processor: nil,
+          compile: [batch_size: 2, sequence_length: [8, 16]]
+        ] ++ @opts
+      )
+
+    texts = ["short", String.duplicate("word ", 12), "another"]
+    rows = Nx.Serving.run(serving, texts)
+    assert Enum.map(rows, &Nx.shape(&1.embedding)) == List.duplicate({16, 384}, 3)
+  end
+
+  test "classification keeps strings and pairs in order across three lengths" do
+    source = {:hf, "Xenova/ms-marco-MiniLM-L-6-v2"}
+    opts = [compile: [batch_size: 1, sequence_length: [8, 16, 32]]] ++ @opts
+    serving = Transmuter.Text.text_classification(source, opts)
+
+    inputs = [
+      "Paris",
+      {"Where?", String.duplicate("Berlin ", 40)},
+      "Paris",
+      "one two three four five six seven"
+    ]
+
+    start_supervised!({Nx.Serving, serving: serving, name: __MODULE__.Classify, batch_timeout: 1})
+
+    {batches, _} = serving.client_preprocessing.(inputs)
+    assert Enum.map(batches, & &1.key) == Enum.map([32, 16, 8, 8], &{:sequence_length, &1})
+
+    expected = Enum.map(inputs, &Nx.Serving.batched_run(__MODULE__.Classify, &1))
+    assert_predictions(Nx.Serving.run(serving, inputs), expected)
+    assert_predictions(Nx.Serving.batched_run(__MODULE__.Classify, inputs), expected)
   end
 
   test "a cross-encoder scores text pairs with a sigmoid" do
@@ -236,6 +313,30 @@ defmodule Transmuter.TextTest do
       Nx.Serving.run(serving, "My friend Angela☃Merkel lives in Berlin.")
 
     assert {person.label, person.phrase} == {"PER", "Angela☃Merkel"}
+  end
+
+  test "zero-shot classification keeps each hypothesis with its text" do
+    source = {:hf, "Xenova/distilbert-base-uncased-mnli"}
+    opts = [compile: [batch_size: 2, sequence_length: [16, 64]]] ++ @opts
+    labels = ["phone", "very urgent", "computer"]
+    serving = Transmuter.Text.zero_shot_classification(source, labels, opts)
+    texts = ["My phone broke", String.duplicate("This needs urgent attention. ", 6)]
+    start_supervised!({Nx.Serving, serving: serving, name: __MODULE__.NLI, batch_timeout: 1})
+
+    expected = Enum.map(texts, &Nx.Serving.batched_run(__MODULE__.NLI, &1))
+    assert_predictions(Nx.Serving.batched_run(__MODULE__.NLI, texts), expected)
+  end
+
+  defp assert_predictions(results, expected) do
+    assert length(results) == length(expected)
+
+    for {actual, reference} <- Enum.zip(results, expected) do
+      assert Enum.map(actual.predictions, & &1.label) ==
+               Enum.map(reference.predictions, & &1.label)
+
+      for {a, b} <- Enum.zip(actual.predictions, reference.predictions),
+          do: assert_in_delta(a.score, b.score, 1.0e-4)
+    end
   end
 
   test "zero-shot classification scores the labels together, or each label alone" do
@@ -773,7 +874,7 @@ defmodule Transmuter.TextLargeModelTest do
     serving =
       Transmuter.Text.text_ranking(
         {:hf, "onnx-community/Qwen3-Reranker-0.6B-ONNX"},
-        [variant: :q4, compile: [batch_size: 2, sequence_length: 128]] ++ @opts
+        [variant: :q4, compile: [batch_size: 2, sequence_length: [96, 128]]] ++ @opts
       )
 
     %{results: results} =
@@ -894,6 +995,22 @@ defmodule Transmuter.TextServingTest do
     assert Enum.all?(batches, &(&1.padded_size == 4 and &1.batch_size in 1..4))
     assert length(requests) == 8
     assert Enum.all?(requests, &(&1.inputs == 1 and &1.duration > 0))
+
+    # The last two batches share the shorter length. An inline call compiles it once.
+    mixed = [hd(texts), List.last(texts), "" | List.duplicate(hd(texts), 6)]
+    {batches, _} = serving.client_preprocessing.(mixed)
+    assert Enum.map(batches, & &1.key) == Enum.map([64, 16, 16], &{:sequence_length, &1})
+    served = Nx.Serving.batched_run(name, mixed)
+    assert compiles() == 0
+    inline = Nx.Serving.run(serving, mixed)
+    assert compiles() == 2
+
+    for rows <- [served, inline] do
+      [first, last, _empty | rest] = rows
+      assert length(rest) == 6
+      assert_all_close(last.embedding, List.last(batched))
+      for row <- [first | rest], do: assert_all_close(row.embedding, hd(batched))
+    end
 
     for {text, embedding} <- Enum.zip(texts, batched) do
       assert_all_close(embedding, Nx.Serving.run(serving, text).embedding)

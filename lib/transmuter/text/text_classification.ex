@@ -17,7 +17,7 @@ defmodule Transmuter.Text.TextClassification do
       repo,
       model,
       tokenizer,
-      opts,
+      [fixed_output: true] ++ opts,
       fn outputs, _inputs -> %{scores: Serving.scores(outputs["logits"], scores_function)} end,
       fn [%{scores: scores}], _items ->
         Serving.predictions(scores, &Serving.label(repo, &1), opts[:top_k])

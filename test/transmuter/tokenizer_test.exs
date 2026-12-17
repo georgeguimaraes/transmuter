@@ -44,6 +44,54 @@ defmodule Transmuter.TokenizerTest do
     assert Tokenizer.ids(tokenizer, encoding) == [4, 0, 10]
   end
 
+  test "length batches pad each window and restore the suffix only at the truncation limit", %{
+    tmp_dir: dir
+  } do
+    tokenizer =
+      tokenizer(dir, %{"pad_token" => "<unk>"})
+      |> Tokenizer.configure(length: [4, 2], stride: 1)
+
+    inputs = ["the end", "the end . why ?", "the"]
+
+    {[long, short], windows, order} =
+      Tokenizer.encode_batches(tokenizer, inputs, [suffix: [99]], 2)
+
+    assert Enum.map(windows, fn rows -> Enum.map(rows, &Tokenizers.Encoding.n_tokens/1) end) ==
+             [[4], [4, 2], [2]]
+
+    assert order == [1, 0, 2, 3]
+    assert Nx.to_list(long["attention_mask"]) == [[1, 1, 1, 1], [1, 1, 0, 0]]
+    assert Nx.to_list(short["attention_mask"]) == [[1, 1], [1, 0]]
+    assert Nx.to_list(long["input_ids"][0]) == [1, 2, 3, 99]
+    assert Nx.to_list(short["input_ids"]) == [[4, 5], [1, 0]]
+  end
+
+  test "one tensor suffices when every batch needs the longest width", %{tmp_dir: dir} do
+    tokenizer = Tokenizer.configure(tokenizer(dir, %{"pad_token" => "<unk>"}), length: [2, 4])
+    inputs = ["the", "the end .", "why ? now", "the end ."]
+
+    assert {[batch], _, nil} = Tokenizer.encode_batches(tokenizer, inputs, [], 2)
+    assert Nx.shape(batch["input_ids"]) == {4, 4}
+    assert Nx.to_list(batch["attention_mask"][0]) == [1, 0, 0, 0]
+  end
+
+  test "a model without a mask keeps the same padding for the whole list", %{tmp_dir: dir} do
+    tokenizer = tokenizer(dir, %{"pad_token" => "<unk>"})
+    model = %{inputs: ["input_ids"]}
+
+    opts = [
+      fixed_output: true,
+      compile: [batch_size: 1, sequence_length: [2, 4]],
+      defn_options: []
+    ]
+
+    repo = Transmuter.Repo.load!(dir)
+    serving = Transmuter.Serving.text(repo, model, tokenizer, opts, nil, nil)
+
+    assert {%Nx.Batch{size: 2, key: {:sequence_length, 4}}, _} =
+             serving.client_preprocessing.(["the", "the end ."])
+  end
+
   # A WordLevel model without a decoder decodes the tokens with a space between them, as the
   # spaces before punctuation that clean_up_tokenization of Python transformers removes.
   @cleaned [

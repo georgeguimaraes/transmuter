@@ -282,6 +282,12 @@ defmodule Transmuter.Tokenizer do
     * `:suffix` - token ids that end each input, such as the end of a chat template. When an input reaches the largest length of `:length`, so that truncation can have cut it, these ids replace its last tokens, as sentence-transformers restores the end of a chat template. The default is `[]`.
   """
   def encode(tokenizer, inputs, opts \\ []) do
+    {[tensors], encodings, nil} = encode_batches(tokenizer, inputs, opts, nil)
+    {tensors, encodings}
+  end
+
+  @doc false
+  def encode_batches(tokenizer, inputs, opts, batch_size) do
     inputs =
       if tokenizer.canonicalize,
         do: Enum.map(inputs, &canonical(&1, tokenizer.canonicalize)),
@@ -304,7 +310,47 @@ defmodule Transmuter.Tokenizer do
         do: Enum.map(encodings, &[&1 | Encoding.get_overflowing(&1)]),
         else: Enum.map(encodings, &[&1])
 
-    rows = Enum.concat(windows)
+    {groups, order} = batches(Enum.concat(windows), tokenizer.length, batch_size)
+    {batches, padded} = groups |> Enum.map(&tensors(tokenizer, &1, opts, inputs)) |> Enum.unzip()
+
+    rows =
+      if order do
+        indexed = List.to_tuple(Enum.concat(padded))
+        Enum.map(order, &elem(indexed, &1))
+      else
+        hd(padded)
+      end
+
+    {encodings, []} = Enum.map_reduce(windows, rows, &Enum.split(&2, length(&1)))
+    {batches, encodings, order}
+  end
+
+  # Fill the longest batches first so that only the shortest batch can be partial.
+  # Keep one tensor if even the last batch needs the longest width. Nx.Serving splits it.
+  defp batches(rows, lengths, size) when is_integer(size) and length(rows) > size do
+    {sorted, indices} =
+      rows
+      |> Enum.with_index()
+      |> Enum.sort_by(fn {row, _} -> Encoding.n_tokens(row) end, :desc)
+      |> Enum.unzip()
+
+    # Nx.Serving can split a partial batch across partitions that finish out of order.
+    # Fill it with the shortest row. The original indices omit the copies.
+    groups = Enum.chunk_every(sorted, size, size, List.duplicate(List.last(sorted), size - 1))
+    width = fn [row | _] -> pad_length(lengths, Encoding.n_tokens(row)) end
+
+    if width.(List.last(groups)) < width.(hd(groups)) do
+      # Read the padded encodings and the model outputs in the original order.
+      positions = Map.new(Enum.with_index(indices))
+      {groups, for(i <- 0..(length(rows) - 1), do: Map.fetch!(positions, i))}
+    else
+      {[rows], nil}
+    end
+  end
+
+  defp batches(rows, _lengths, _size), do: {[rows], nil}
+
+  defp tensors(tokenizer, rows, opts, inputs) do
     suffix = Keyword.get(opts, :suffix, [])
     largest = tokenizer.length && Enum.max(List.wrap(tokenizer.length))
     full = Enum.map(rows, &(Encoding.n_tokens(&1) == largest))
@@ -344,10 +390,7 @@ defmodule Transmuter.Tokenizer do
       "token_type_ids" => tensor.(&Encoding.get_type_ids/1)
     }
 
-    {encodings, []} =
-      Enum.map_reduce(windows, rows, &Enum.split(&2, length(&1)))
-
-    {tensors, encodings}
+    {tensors, rows}
   end
 
   @doc """

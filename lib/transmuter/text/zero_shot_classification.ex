@@ -45,7 +45,7 @@ defmodule Transmuter.Text.ZeroShotClassification do
       repo,
       model,
       Tokenizer.configure(tokenizer, truncation: :only_first),
-      opts,
+      [fixed_output: true] ++ opts,
       fn outputs, _inputs -> %{logits: outputs["logits"]} end,
       fn rows, _items ->
         rows

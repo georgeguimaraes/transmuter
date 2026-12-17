@@ -52,7 +52,7 @@ defmodule Transmuter.Text.TextEmbedding do
       repo,
       model,
       tokenizer,
-      opts,
+      [fixed_output: output == "sentence_embedding" or not is_nil(pool)] ++ opts,
       fn outputs, inputs -> %{embedding: process(embedding.(outputs, inputs), processor)} end,
       fn [%{embedding: embedding}], _items -> %{embedding: embedding} end
     )

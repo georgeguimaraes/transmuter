@@ -124,6 +124,8 @@ defmodule Transmuter.Serving do
 
   `fun` takes the outputs of the model and the inputs of a batch, and returns a map of tensors with the rows on the first axis. `postprocess` takes the rows of one input and returns the result for that input. Its arguments are the list of rows of the map from `fun`, and a list of `{sequence, encoding}` for these rows.
 
+  Set `:fixed_output` when the output shape is independent of the sequence length. The serving can then group rows by length before padding.
+
   The `:max_length` option of a task limits the default sequence lengths, as do the limits in `tokenizer_config.json` and `config.json`. The `:encode_options` of a task go to `Transmuter.Tokenizer.encode/3`.
   """
   def text(repo, model, tokenizer, opts, fun, postprocess, validate \\ &string/1) do
@@ -143,16 +145,27 @@ defmodule Transmuter.Serving do
          Map.new(model.inputs, &{&1, zeros({batch_size, length}, :s64)})}
       end)
 
+    encode_opts = opts[:encode_options] || []
+
+    # Nx.Serving joins the outputs of all batches. Token outputs need one common length.
+    group_size =
+      if opts[:fixed_output] && map_size(templates) > 1 && "attention_mask" in model.inputs,
+        do: batch_size
+
     preprocess = fn sequences ->
-      {tensors, encodings} = Tokenizer.encode(tokenizer, sequences, opts[:encode_options] || [])
-      key = {:sequence_length, Nx.axis_size(tensors["input_ids"], 1)}
+      {batches, encodings, order} =
+        Tokenizer.encode_batches(tokenizer, sequences, encode_opts, group_size)
 
       rows =
         Enum.zip_with(sequences, encodings, fn sequence, windows ->
           Enum.map(windows, &{sequence, &1})
         end)
 
-      {[{tensors, key}], rows}
+      groups =
+        for tensors <- batches,
+            do: {tensors, {:sequence_length, Nx.axis_size(tensors["input_ids"], 1)}}
+
+      {groups, rows, order}
     end
 
     steps =
@@ -358,7 +371,7 @@ defmodule Transmuter.Serving do
 
     * `:one_batch` - optional, `true` when the outputs of a batch can have other shapes than those of another batch, such as with `:prepare`. Nx.Serving cannot join such outputs, so a call takes no more inputs than the batch size (see `batch_limit!/2`).
 
-  `validate` gives the sequences of each input. `preprocess` takes the sequences of all inputs and gives a list of `{tensors, batch key}`, one for each batch, and for each sequence the list of its rows. The rows of the batches are those of the sequences, in order. `fun` and `postprocess` are as in `text/7`.
+  `validate` gives the sequences of each input. `preprocess` takes the sequences of all inputs and gives a list of `{tensors, batch key}`, one for each batch, and for each sequence the list of its rows. If the batches change the row order, `preprocess` also returns the batch row indices in input order. `fun` and `postprocess` are as in `text/7`.
   """
   def new(model, opts, shapes, preprocess, fun, postprocess, validate) do
     %{batch_size: batch_size, templates: templates} = shapes
@@ -384,18 +397,19 @@ defmodule Transmuter.Serving do
         {keys, defn_options} = Keyword.pop!(defn_options, :batch_keys)
         defn_options = compile_options ++ defn_options
 
-        runs =
-          Map.new(keys, fn key ->
-            {inputs, static} = step.(key)
-            model_inputs = &(&1 |> prepare.(&2) |> Map.merge(fixed) |> Map.merge(inputs))
-            template = model_inputs.(templates[key], batch_size)
-            run = Transmuter.compile(model, template, [static_inputs: static] ++ defn_options)
-            {key, &run.(model_inputs.(&1, &2))}
-          end)
+        compile = fn key ->
+          {inputs, static} = step.(key)
+          model_inputs = &(&1 |> prepare.(&2) |> Map.merge(fixed) |> Map.merge(inputs))
+          template = model_inputs.(templates[key], batch_size)
+          run = Transmuter.compile(model, template, [static_inputs: static] ++ defn_options)
+          &run.(model_inputs.(&1, &2))
+        end
+
+        lookup = batch_lookup(keys, templates, compile)
 
         fn batch ->
           batch_span(model[:source], batch, batch_size, fn ->
-            run = runs[batch.key]
+            run = lookup.(batch.key)
             size = batch.size
             batch = Nx.Batch.pad(batch, batch_size - size)
             inputs = Nx.Defn.jit_apply(& &1, [batch], compiler: Nx.Defn.Evaluator)
@@ -413,7 +427,12 @@ defmodule Transmuter.Serving do
     |> client_preprocessing(fn input ->
       {inputs, multi?} = validate!(input, validate)
       if shapes[:one_batch], do: batch_limit!(length(inputs), batch_size)
-      {groups, rows} = preprocess.(Enum.concat(inputs))
+
+      {groups, rows, order} =
+        case preprocess.(Enum.concat(inputs)) do
+          {groups, rows} -> {groups, rows, nil}
+          ordered -> ordered
+        end
 
       batches =
         for {tensors, key} <- groups do
@@ -425,14 +444,14 @@ defmodule Transmuter.Serving do
       # Nx.Serving splits one batch that is larger than the batch size, but not a list.
       batches = with [batch] <- batches, do: batch
       items = rows |> split_like(inputs) |> Enum.map(&Enum.concat/1)
-      {batches, {multi?, items}}
+      {batches, {multi?, items, order}}
     end)
-    |> client_postprocessing(model[:source], fn result, {multi?, items}, stop ->
+    |> client_postprocessing(model[:source], fn result, {multi?, items, order}, stop ->
       {outputs, _metadata} = result
 
       results =
         outputs
-        |> output_rows()
+        |> output_rows(order)
         |> split_like(items)
         |> Enum.zip_with(items, postprocess)
 
@@ -457,9 +476,38 @@ defmodule Transmuter.Serving do
           "the outputs of two batches of this serving can have different shapes, so a call takes no more inputs than the batch size of #{batch_size}, got: #{count}. Call the serving once for each part of the list"
   end
 
-  defp output_rows(outputs) do
+  # Nx.Serving.run/2 initializes only the first key. Each later length occurs in
+  # consecutive batches, so keep just the latest function until end_run/0.
+  @inline_batch {__MODULE__, :inline_batch}
+  defp batch_lookup([first], templates, compile) when map_size(templates) > 1 do
+    initial = compile.(first)
+    ref = make_ref()
+
+    fn
+      ^first ->
+        initial
+
+      key ->
+        case Process.get(@inline_batch) do
+          {^ref, ^key, run} ->
+            run
+
+          _ ->
+            run = compile.(key)
+            Process.put(@inline_batch, {ref, key, run})
+            run
+        end
+    end
+  end
+
+  defp batch_lookup(keys, _templates, compile) do
+    runs = Map.new(keys, &{&1, compile.(&1)})
+    &Map.fetch!(runs, &1)
+  end
+
+  defp output_rows(outputs, order) do
     rows = outputs |> Map.values() |> hd() |> Nx.axis_size(0)
-    for i <- 0..(rows - 1)//1, do: Map.new(outputs, fn {name, t} -> {name, t[i]} end)
+    for i <- order || 0..(rows - 1)//1, do: Map.new(outputs, fn {name, t} -> {name, t[i]} end)
   end
 
   @doc """
@@ -593,6 +641,7 @@ defmodule Transmuter.Serving do
 
   # Ends the scopes of the call of Nx.Serving.run/2 in this process.
   defp end_run do
+    Process.delete(@inline_batch)
     @run |> Process.delete() |> List.wrap() |> Enum.each(&Shared.erase_scope/1)
   end
 

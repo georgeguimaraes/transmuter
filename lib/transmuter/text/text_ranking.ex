@@ -40,7 +40,7 @@ defmodule Transmuter.Text.TextRanking do
       repo,
       model,
       tokenizer,
-      opts,
+      [fixed_output: true] ++ opts,
       fn outputs, inputs ->
         scores = score.(outputs["logits"], inputs["attention_mask"])
         %{score: Serving.scores(scores, ranking.scores_function)}
