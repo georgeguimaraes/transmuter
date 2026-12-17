@@ -117,6 +117,32 @@ A model loaded with `backend: {EXLA.Backend, client: :cuda}` dequantizes its `Ma
 
 The load takes 4.6 s instead of 2.0 s, and the peak allocation of EXLA during the load is 7.7 GB.
 
+#### Persistent compilation cache with EXLA
+
+EXLA can load compiled programs from disk when you restart the VM. Set `:cache` in `:defn_options` to a file prefix in a private directory.
+
+```elixir
+cache = Path.expand("~/.cache/transmuter/exla/host/model")
+
+Transmuter.Text.text_embedding({:hf, "Xenova/all-MiniLM-L6-v2"},
+  backend: {EXLA.Backend, client: :host},
+  defn_options: [compiler: EXLA, client: :host, cache: cache],
+  compile: [batch_size: 1, sequence_length: [16, 64, 128]]
+)
+```
+
+The first run saves each compiled graph segment in a separate file. Use the same prefix on the next start. A new input shape can require another compilation. Each start still loads the model weights.
+
+Load only cache files that you trust. Use a separate directory for each backend version and device type. For CUDA, change both `:host` entries to `:cuda` and the directory to `cuda`. EMLX does not accept this option.
+
+To measure the effect, run this command twice from the Transmuter repository. Start with a new file prefix.
+
+```sh
+MIX_ENV=test TRANSMUTER_TEST_BACKEND=exla TRANSMUTER_TEST_DEVICE=cpu mix run bench/startup_cache.exs ~/.cache/transmuter/exla/host/bench
+```
+
+Check `segments` for misses on the first run and hits on the second. Compare the sum of `init_ms` and `first_ms`. Some work can move from initialization to the first call. The benchmark reports the model load time separately in `model_ms`. If the output digests differ, check the numerical difference. Separate CUDA compilations can round values differently.
+
 #### Host memory on CUDA
 
 On CUDA, each compiled function that stays alive keeps about 19 MiB of host memory in XLA and in the CUDA driver. No option of XLA frees most of this memory. A `Transmuter.ContinuousBatching` server with `compile_steps: true` keeps one compiled function for each shape of step (see "Compiles" in `Transmuter.ContinuousBatching`), so its host memory grows with the number of shapes. Also, glibc keeps the memory that the compiles free in many arenas, so the RSS grows more than the live memory. Two settings decrease the RSS:
