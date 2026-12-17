@@ -1258,6 +1258,21 @@ defmodule Transmuter.GenerationTest do
     Generation.finish(group)
   end
 
+  test "an unfinished prompt fits after a ragged step near the capacity" do
+    {ctx, _, request} = ragged_context(%{"eos_token_id" => -1})
+    ctx = Generation.fit_prompt_width(%{ctx | max_capacity: 1280}, 2, 0, 1_000_000)
+    requests = [request.(0, List.duplicate(4, 1210), 2), request.(1, List.duplicate(5, 1278), 2)]
+    group = Generation.open(ctx, 2)
+    assert Generation.rows_needed(ctx, group, requests) == 1279
+    running = request.(0, List.duplicate(4, 1210), 16)
+    mixed = [running, List.last(requests)]
+    assert Generation.rows_needed(ctx, group, mixed) == 1279
+    group = Generation.admit(ctx, group, mixed)
+    group = run_until(ctx, group, &Enum.all?(&1.done))
+    assert length(row_tokens(group, 1)) == 2
+    Generation.finish(group)
+  end
+
   defp ragged_context(generation_config) do
     opts = [outputs: &Generation.outputs/1, variant: :fp32] ++ @opts
     source = {:hf, "HuggingFaceTB/SmolLM2-135M-Instruct"}
@@ -2276,13 +2291,11 @@ defmodule Transmuter.GenerationTest do
       assert Generation.rows_needed(batch, group, [request.(1, 40)]) == needed
       Generation.finish(group)
 
-      # A prompt of 965 tokens in an idle group runs in parts of 512, 384, 64 and 5 tokens. The
-      # last part runs at width 64 in :in_place, whose short prompts run alone and whose joins
-      # have no width below 64, and at width 16 in :append. So it writes 1024 or 976 rows, more
-      # than the prompt and a budget of 4 tokens.
+      # After 960 tokens only 40 positions remain. The last five tokens run
+      # one at a time in :in_place and at width 16 in :append.
       wide = %{batch | max_capacity: 1000}
       short = %{request.(0, 965) | budget: 4}
-      rows = if mode == :in_place, do: 1024, else: 976
+      rows = if mode == :in_place, do: 968, else: 976
       assert Generation.rows_needed(wide, Generation.open(batch, 2), [short]) == rows
 
       single = Generation.compile(ctx, 1, @opts[:defn_options])
@@ -2993,6 +3006,28 @@ defmodule Transmuter.GenerationBitsTest do
       end
 
       Generation.finish(group)
+    end
+  end
+
+  test "a smaller prompt step keeps every token of a full context" do
+    ctx = apertus_context(apertus_form(:rank_1))
+    ctx = %{ctx | max_capacity: 1024, growth_limit: 0}
+    ctx = Generation.compile(ctx, 2, Transmuter.TestBackend.compiler_opts())
+    assert ctx.key_windows?
+    prompts = for n <- [1003, 1008], do: for(i <- 1..n, do: rem(i * 37, 50))
+    assert Generation.fit_prompt_width(ctx, 2, 0, 1_000_000_000) == ctx
+    reference = Generation.generate(ctx, prompts, [0, 0])
+
+    small = Generation.fit_prompt_width(ctx, 2, 0, 1_000_000)
+    assert Enum.max(small.widths.with_cache) == 64
+    assert small.max_capacity == 1024
+    Generation.compile_steps(small, 2)
+    actual = Generation.generate(small, prompts, [0, 0])
+
+    for {row, expected} <- Enum.zip(actual, reference) do
+      assert length(row) == 16
+      assert Enum.map(row, &hd/1) == Enum.map(expected, &hd/1)
+      assert Enum.all?(Enum.zip(row, expected), fn {[_, a], [_, b]} -> abs(a - b) < 1.0e-4 end)
     end
   end
 

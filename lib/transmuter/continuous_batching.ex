@@ -54,6 +54,8 @@ defmodule Transmuter.ContinuousBatching do
 
   Without `:capacity`, the server takes the largest capacity whose peak of device memory stays at most 95% of `:device_memory`, with the bytes that the backend has in use after the load, such as the parameters. The peak is the larger of the buffers at the capacity with the temporary buffers of its widest step, and the buffers at the capacity with the buffers at the capacity before it. The temporary buffers are two outputs of the widest matmul for each token of the step, one chunk of the attention scores, and with a bf16 cache the f32 copy of the cache that the attention reads. The bytes of each row and position come from the shapes and types of the cache inputs of the decoder, so a model in f16 takes half of the bytes of the same model in f32. The server logs the capacity and the growth limit that it takes.
 
+  With a fixed `:capacity`, an in-place cache and no prefix store, the server checks the estimated peak against 95% of the memory limit. If the estimate exceeds that budget, it limits batched prompt parts to 64 tokens. This reduces the temporary memory for each step. The server keeps the requested capacity and still reports an allocation failure.
+
   On CUDA, EXLA gives the limit of its allocator in the `:limit` key of `EXLA.Client.get_memory_statistics/1`. The EXLA host client and EMLX give no limit. Without a limit, the capacity is 4096. With `compile_steps: true`, a capacity that does not fit fails at the start with an `ArgumentError` that gives the estimate and the budget. Without it, a step fails when the group grows to it.
 
   For example, Qwen3-0.6B fp16 has f16 caches and a token of history of 114,692 bytes for each row and position, and its parameters take about 1.2 GB on CUDA. On an RTX 3060 (12 GB) with `device_memory: 11_291_066_368` and a `:capacity` of 1280 rows, 48 slots get a growth limit of 448 rows, and 56 slots get 0, so their buffers start at 1280 rows.
@@ -642,6 +644,11 @@ defmodule Transmuter.ContinuousBatching do
 
     ctx = %{ctx | max_capacity: capacity}
     ctx = %{ctx | growth_limit: Generation.growth_limit(ctx, state.slots, live, limit)}
+
+    ctx =
+      if state.fixed_capacity? and state.prefix_slots == 0,
+        do: Generation.fit_prompt_width(ctx, state.slots, live, limit),
+        else: ctx
 
     Logger.info(
       "Transmuter.ContinuousBatching: a :capacity of #{capacity} rows for #{state.slots} :slots, " <>

@@ -3569,8 +3569,8 @@ defmodule Transmuter.Generation do
   # With the :ragged path (see prompt_path/1), while a row takes a new token, the first row
   # with a prompt left takes a chunk of it instead, and the other rows with a prompt wait. The
   # chunk writes its padded width and the token of its row after the length of the row, so the
-  # widths of @chunk_widths that fit the largest capacity there are the ones it can take, or
-  # else the smallest. The chunk has at most the largest of them, and the shape of the step is
+  # chunk must fit the largest capacity. If no chunk fits, the row takes one token
+  # in a regular step. Otherwise the shape is
   # {:chunk, row, width}, with the smallest of them that holds the chunk (see chunk_steps/1).
   # The rows that admitted the request counted that width (see rows_needed/3).
   defp plan(ctx, group, lengths, widths) do
@@ -3585,7 +3585,8 @@ defmodule Transmuter.Generation do
     shortest =
       group.left |> Enum.reject(&(&1 == [])) |> Enum.map(&length/1) |> Enum.min(fn -> 0 end)
 
-    size = if chunk_row, do: List.last(chunks), else: part_size(running?, shortest, room, widths)
+    size =
+      if chunk_row, do: List.last(chunks, 1), else: part_size(running?, shortest, room, widths)
 
     {parts, left} =
       [group.left, group.new, group.done, Enum.to_list(0..(length(group.left) - 1))]
@@ -3604,34 +3605,31 @@ defmodule Transmuter.Generation do
       end)
       |> Enum.unzip()
 
-    if chunk_row,
+    if chunk_row && chunks != [],
       do:
         {parts, left, {:chunk, chunk_row, width_for(length(Enum.at(parts, chunk_row)), chunks)}},
       else: {parts, left, step_width(parts, widths)}
   end
 
   # The widths of @chunk_widths whose chunk and token fit the largest capacity after `length`
-  # rows, or else the smallest one (see plan/4).
+  # rows (see plan/4).
   defp chunk_widths(%{max_capacity: nil}, _length), do: @chunk_widths
 
-  defp chunk_widths(ctx, length) do
-    case Enum.filter(@chunk_widths, &(length + &1 + 1 <= ctx.max_capacity)) do
-      [] -> [hd(@chunk_widths)]
-      widths -> widths
-    end
-  end
+  defp chunk_widths(ctx, length),
+    do: Enum.filter(@chunk_widths, &(length + &1 + 1 <= ctx.max_capacity))
 
   # The most tokens of a prompt in the next step, see plan/4: @join_tokens when another row
   # takes a new token. Otherwise the smallest width that fits the room and holds the shortest
-  # prompt left, or else the largest width that fits the room, and at least @join_tokens. So
+  # prompt left. Use at least @join_tokens when the room permits it. So
   # a prompt alone runs in as few steps as possible, and the shortest prompt of an idle group
   # ends in the first step without a pad to the width of a longer prompt. A part pads to the
   # next width of 128, 256, 384 and 512, so to less than twice its tokens (see step_width/2).
   defp part_size(running?, shortest, room, widths) do
     join = min(@join_tokens, List.last(widths))
     fits = for width <- widths, width <= room, do: width
-    holds = Enum.find(fits, List.last(fits, join), &(&1 >= shortest))
-    if running?, do: join, else: max(join, holds)
+    largest = List.last(fits, join)
+    holds = Enum.find(fits, largest, &(&1 >= shortest))
+    if running?, do: join, else: min(largest, max(join, holds))
   end
 
   # The lengths of the rows that have not ended.
@@ -4197,6 +4195,25 @@ defmodule Transmuter.Generation do
     |> Enum.filter(&(live + buffers.(&1) + buffers.(largest) <= 0.95 * limit))
     |> List.last(0)
   end
+
+  @doc false
+  # A fixed capacity can leave too little space for the widest prompt step. Use the
+  # existing join width for prompt parts in that case. In-place writes advance by the
+  # actual length of each part. The padding does not use extra cache positions.
+  def fit_prompt_width(%{mode: :in_place} = ctx, rows, live, limit) when is_number(limit) do
+    if peak(ctx, rows, live, ctx.max_capacity) > 0.95 * limit do
+      widths =
+        Map.new(ctx.widths, fn {key, widths} ->
+          {key, Enum.take_while(widths, &(&1 <= @join_tokens))}
+        end)
+
+      %{ctx | widths: widths}
+    else
+      ctx
+    end
+  end
+
+  def fit_prompt_width(ctx, _rows, _live, _limit), do: ctx
 
   # The peak of device memory of a group of `rows` rows at `capacity`, with `live` bytes in
   # use: the larger of a step at the capacity, with the temporary of the widest step, and a
