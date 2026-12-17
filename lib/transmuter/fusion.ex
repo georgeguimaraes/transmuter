@@ -719,7 +719,7 @@ defmodule Transmuter.Fusion do
   @doc """
   Merges the matmuls of a moved model that read one input, such as q, k and v, or gate and up, into one matmul over the concatenated weights and a `Split` of its output. The weights concatenate once, here, so a compiled step does not concatenate them on each call, as the dot merger of XLA does with weights that are arguments.
 
-  A matmul merges when it reads a non-empty input that another merged matmul also reads, and its weight is a float or packed Q4 param of 2 axes that no other node, subgraph or graph output reads. A `MatMul` reads a `{K, N}` weight. A `MatMulNBits` reads the `{N, K}` weight of `Transmuter.move/2`, with no bias. The matmuls of a group have one op type, one weight type and one K. Packed weights must also have the same group size and the same types for the scales and biases. `evaluate` finishes each merged weight on the device. The merged node keeps the name of the first matmul and lists the matmuls that it replaces under the key `transmuter.fused`.
+  A matmul merges when it reads a non-empty input that another merged matmul also reads, and its weight is a two-axis float, packed Q4 or packed Q8 parameter that no other node, subgraph or graph output reads. A `MatMul` reads a `{K, N}` weight. A `MatMulNBits` reads the `{N, K}` weight of `Transmuter.move/2`, with no bias. The matmuls of a group have one op type, one weight type and one K. Packed weights must also have the same group size and the same types for the scales and biases. `evaluate` finishes each merged weight on the device. The merged node keeps the name of the first matmul and lists the matmuls that it replaces under the key `transmuter.fused`.
   """
   def matmuls(model, evaluate) do
     uses = use_counts(model)
@@ -798,10 +798,11 @@ defmodule Transmuter.Fusion do
   end
 
   defp weight_format("MatMulNBits", %{
-         type: {:s, 4},
+         type: {:s, bits},
          data: %{quantization_config: %{mode: "affine", transpose: nil} = config}
-       }) do
-    {:q4, config.group_size, Nx.type(config.scales), Nx.type(config.biases)}
+       })
+       when bits in [4, 8] do
+    {bits, config.group_size, Nx.type(config.scales), Nx.type(config.biases)}
   end
 
   defp weight_format(_, weight) do

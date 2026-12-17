@@ -709,12 +709,16 @@ defmodule Transmuter.FusionTest do
   end
 
   # B is large enough for the move to pack it. The projections merge with float weights
-  # and with packed Q4 weights on the EMLX GPU.
+  # and with packed Q4 and Q8 weights on the EMLX GPU.
   test "MatMulNBits nodes that read one input become one MatMulNBits and a Split", %{
     tmp_dir: dir
   } do
+    for bits <- [4, 8], do: check_packed_merge(dir, bits)
+  end
+
+  defp check_packed_merge(dir, bits) do
     packed = fn n, factor ->
-      Nx.iota({n, 32, 16}) |> Nx.multiply(factor) |> Nx.remainder(256) |> Nx.as_type(:u8)
+      Nx.iota({n, 32, 4 * bits}) |> Nx.multiply(factor) |> Nx.remainder(256) |> Nx.as_type(:u8)
     end
 
     constants = %{
@@ -724,15 +728,20 @@ defmodule Transmuter.FusionTest do
       "sk" => Nx.broadcast(0.02, {16 * 32})
     }
 
-    nbits = fn b, scales, out, n, block ->
+    nbits = fn b, scales, out, n, width, block ->
       %{
-        node("MatMulNBits", ["x", b, scales], [out], K: 1024, N: n, bits: 4, block_size: block)
+        node("MatMulNBits", ["x", b, scales], [out],
+          K: 1024,
+          N: n,
+          bits: width,
+          block_size: block
+        )
         | domain: "com.microsoft"
       }
     end
 
-    q = nbits.("bq", "sq", "q", 32, 32)
-    k = nbits.("bk", "sk", "k", 16, 32)
+    q = nbits.("bq", "sq", "q", 32, bits, 32)
+    k = nbits.("bk", "sk", "k", 16, bits, 32)
     path = write(dir, [q, k], constants, ["x"], ["q", "k"])
 
     model = Transmuter.load!(path, backend: Nx.BinaryBackend)
@@ -744,20 +753,23 @@ defmodule Transmuter.FusionTest do
 
     if backend == {EMLX.Backend, device: :gpu} do
       [merged] = Map.values(moved.params)
-      assert Nx.type(merged) == {:s, 4}
+      assert Nx.type(merged) == {:s, bits}
 
-      # Each packed tensor has one group size for all rows.
-      nodes = [q, nbits.("bk", "sk", "k", 16, 64)]
+      # A packed tensor has one bit width and one group size for all rows.
+      for width <- [4, 8], block <- [32, 64], {width, block} != {bits, 32} do
+        nodes = [q, nbits.("bk", "sk", "k", 16, width, block)]
+        groups = div(1024, block)
 
-      mixed = %{
-        constants
-        | "bk" => Nx.reshape(constants["bk"], {16, 16, 32}),
-          "sk" => Nx.broadcast(0.02, {16 * 16})
-      }
+        mixed = %{
+          constants
+          | "bk" => Nx.broadcast(Nx.tensor(7, type: :u8), {16, groups, div(block * width, 8)}),
+            "sk" => Nx.broadcast(0.02, {16 * groups})
+        }
 
-      path = write(dir, nodes, mixed, ["x"], ["q", "k"])
-      moved = Transmuter.load!(path, backend: backend)
-      assert Enum.map(moved.nodes, & &1.op_type) == ["MatMulNBits", "MatMulNBits"]
+        path = write(dir, nodes, mixed, ["x"], ["q", "k"])
+        moved = Transmuter.load!(path, backend: backend)
+        assert Enum.map(moved.nodes, & &1.op_type) == ["MatMulNBits", "MatMulNBits"]
+      end
     end
 
     inputs = %{"x" => Nx.iota({1, 2, 1024}, type: :f32) |> Nx.remainder(17.0) |> Nx.subtract(8.0)}
