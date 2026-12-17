@@ -1066,10 +1066,8 @@ defmodule Transmuter.GenerationTest do
   end
 
   # By default in :in_place, the prompt of a new row runs in the steps of the group: each step
-  # has the token of each row that runs and a chunk of at most 256 tokens of one prompt, as one
-  # sequence. A group of 8 rows with a row that runs takes 3 prompts of 5, 23 and 300 tokens.
-  # They run one after the other, in chunks of 5, 23, 256 and 44 tokens, and the row that runs
-  # takes a token in each of these 4 steps. The first 64 tokens of the prompt of 300 tokens go
+  # combines decode tokens and up to two chunks. The first step takes both 5 and 23 tokens.
+  # The next two steps take 256 and 44. The first 64 tokens of the prompt of 300 tokens go
   # into the store from its row, which starts at the first row of the buffers. Then 2 prompts
   # start with this stored prefix and run only the 9 and 40 tokens after it. Each row gives
   # the tokens and the log-probabilities of its prompt alone, with greedy selection and with
@@ -1105,7 +1103,7 @@ defmodule Transmuter.GenerationTest do
       group = Generation.admit(ctx, group, new_rows)
       first? = fn rows -> &Enum.all?(rows, fn row -> Enum.at(&1.ids, row) != [] end) end
       {group, steps} = steps_until(ctx, group, first?.(1..3))
-      assert {steps, length(Enum.at(group.ids, 0))} == {4, 5}, inspect({strategy, steps})
+      assert {steps, length(Enum.at(group.ids, 0))} == {3, 4}, inspect({strategy, steps})
 
       store = Generation.prefix_store(ctx, 1, 512)
       store = Generation.store_prefix(ctx, group, store, 3, 0, 64)
@@ -1116,7 +1114,7 @@ defmodule Transmuter.GenerationTest do
 
       group = Generation.admit(ctx, group, with_prefix)
       {group, steps} = steps_until(ctx, group, first?.(4..5))
-      assert steps == 2, inspect(strategy)
+      assert steps == 1, inspect(strategy)
       group = run_until(ctx, group, &Enum.all?(&1.done))
 
       for {p, row} <- Enum.zip([running | others] ++ prefixed, 0..5) do
@@ -1273,7 +1271,34 @@ defmodule Transmuter.GenerationTest do
     Generation.finish(group)
   end
 
-  defp ragged_context(generation_config) do
+  # Row 2 already has 256 keys. It needs room for the padded chunk and its
+  # extra token, even though only 44 real tokens remain. Row 1 starts at zero.
+  @tag ci_partition: 10
+  test "the second chunk limits the shared width and the admission counts both writes" do
+    {ctx, single, request} = ragged_context(%{"eos_token_id" => -1}, 3)
+    prompts = for n <- [10, 155, 300], do: Enum.to_list(1..n)
+    [running, joining, long] = Enum.with_index(prompts, &request.(&2, &1, 6))
+
+    expected =
+      for prompt <- prompts do
+        single |> Generation.generate([prompt], [0]) |> hd() |> Enum.take(6) |> Enum.map(&hd/1)
+      end
+
+    for {capacity, needed, taken} <- [{384, 321, 64}, {1024, 385, 128}] do
+      ctx = %{ctx | max_capacity: capacity}
+      group = Generation.next(ctx, Generation.admit(ctx, Generation.open(ctx, 3), [running]))
+      group = Generation.next(ctx, Generation.admit(ctx, group, [long]))
+      assert group.state.lengths == [11, 0, 256]
+      assert Generation.rows_needed(ctx, group, [joining]) == needed
+      group = Generation.next(ctx, Generation.admit(ctx, group, [joining]))
+      assert group.state.lengths == [12, taken, 300]
+      group = run_until(ctx, group, &Enum.all?(&1.done))
+      assert Enum.map(0..2, &row_tokens(group, &1)) == expected
+      Generation.finish(group)
+    end
+  end
+
+  defp ragged_context(generation_config, rows \\ 2) do
     opts = [outputs: &Generation.outputs/1, variant: :fp32] ++ @opts
     source = {:hf, "HuggingFaceTB/SmolLM2-135M-Instruct"}
     {repo, model, _tokenizer} = Transmuter.Serving.load!(source, opts, :fp32)
@@ -1281,7 +1306,7 @@ defmodule Transmuter.GenerationTest do
     ctx = Generation.context(repo, model, max_new_tokens: 30)
     single = Generation.compile(ctx, 1, @opts[:defn_options])
     request = &%{row: &1, prompt: &2, seed: 0, budget: &3}
-    {Generation.compile(ctx, 2, @opts[:defn_options]), single, request}
+    {Generation.compile(ctx, rows, @opts[:defn_options]), single, request}
   end
 
   # An incremental loop runs up to 4 steps in one call, and stops each row in the graph at an eos
@@ -2987,17 +3012,17 @@ defmodule Transmuter.GenerationBitsTest do
       assert diff < 1.0e-4, "#{diff}"
     end
 
-    # In a ragged step, the position offset has a value for each token, so the prompt of 20
-    # tokens that joins the running row of 5 takes the positions of its own row.
+    # In a ragged step, the position offset has a value for each token, so the two prompts
+    # that join the running row take the positions of their own rows.
     if "transmuter.chunk_row" in ctx.model.inputs do
-      [short, _, long] = prompts
+      [short, medium, long] = prompts
       request = &%{row: &1, prompt: &2, seed: 0, budget: 16}
       group = Generation.admit(ctx, Generation.open(ctx, 3), [request.(0, short)])
       group = Generation.next(ctx, Generation.next(ctx, group))
-      group = Generation.admit(ctx, group, [request.(1, long)])
+      group = Generation.admit(ctx, group, [request.(1, long), request.(2, medium)])
       group = group |> Stream.iterate(&Generation.next(ctx, &1)) |> Enum.find(&Enum.all?(&1.done))
 
-      for {prompt, row} <- [{short, 0}, {long, 1}] do
+      for {prompt, row} <- [{short, 0}, {long, 1}, {medium, 2}] do
         expected = apertus_greedy(prompt)
         got = Generation.row_tokens(group, row)
         assert Enum.map(got, &hd/1) == Enum.map(expected, &hd/1), inspect({form, row})

@@ -553,16 +553,16 @@ defmodule Transmuter.OpsTest do
     end
   end
 
-  # A ragged step of GroupQueryAttention (domain transmuter, see Transmuter.Generation) has one
-  # sequence of a token for each of 3 rows and a chunk of 8 tokens of row 1, with a random
-  # bias for each row and each token of the sequence. The token of each other row gives the
-  # output and the present of a step of one token of the rows, with the bias of its own row and
-  # token, and the chunk gives those of a step of its row alone, with the bias of row 1 and
-  # the chunk tokens.
+  # A random bias distinguishes every row and token. Reverse the order of the
+  # chunk rows so the test catches a gather that uses their indices in the batch.
   test "a ragged GroupQueryAttention step gives the outputs of its rows and its chunk apart" do
+    for chunks <- [[1], [2, 0]], do: assert_ragged_attention(chunks)
+  end
+
+  defp assert_ragged_attention(chunks) do
     {heads, kv_heads, head_size, capacity} = {4, 2, 16, 64}
-    {pasts, row, chunk} = {[5, 10, 20], 1, 8}
-    {rows, s} = {length(pasts), length(pasts) + chunk}
+    {pasts, chunk} = {[5, 10, 20], 8}
+    {rows, s} = {length(pasts), length(pasts) + length(chunks) * chunk}
     int = &%Transmuter.Onnx.AttributeProto{name: &1, type: :INT, i: &2}
     total = Nx.tensor(capacity, type: :s32, backend: Nx.BinaryBackend)
 
@@ -582,7 +582,7 @@ defmodule Transmuter.OpsTest do
     {past_v, key} = Nx.Random.normal(key, shape: {rows, kv_heads, capacity, head_size})
     {bias, _key} = Nx.Random.normal(key, shape: {rows, 1, s, capacity})
 
-    chunk_row = Nx.tensor([row], type: :s64)
+    chunk_row = Nx.tensor(chunks, type: :s64)
 
     run = fn node, q, k, v, past_k, past_v, seqlens, bias ->
       Nx.Defn.jit_apply(
@@ -600,7 +600,7 @@ defmodule Transmuter.OpsTest do
     end
 
     seqlens =
-      Nx.tensor(Enum.with_index(pasts, &if(&2 == row, do: &1 + chunk, else: &1)), type: :s32)
+      Nx.tensor(Enum.with_index(pasts, &if(&2 in chunks, do: &1 + chunk, else: &1)), type: :s32)
 
     ragged = %{node | domain: "transmuter", input: node.input ++ ["row"]}
     {y, present_k, present_v} = run.(ragged, q, k, v, past_k, past_v, seqlens, bias)
@@ -614,36 +614,39 @@ defmodule Transmuter.OpsTest do
     {token_y, token_k, _token_v} =
       run.(node, tokens.(q), tokens.(k), tokens.(v), past_k, past_v, lengths, token_bias)
 
-    # The chunk, as a step of its row alone.
-    part = &Nx.slice_along_axis(&1, rows, chunk, axis: 1)
-    past = &Nx.slice_along_axis(&1, row, 1, axis: 0)
-    chunk_bias = bias |> past.() |> Nx.slice_along_axis(rows, chunk, axis: 2)
-    chunk_lengths = Nx.tensor([Enum.at(pasts, row) + chunk - 1], type: :s32)
-
-    {chunk_y, chunk_k, chunk_v} =
-      run.(
-        node,
-        part.(q),
-        part.(k),
-        part.(v),
-        past.(past_k),
-        past.(past_v),
-        chunk_lengths,
-        chunk_bias
-      )
-
     diff = &(Nx.subtract(&1, &2) |> Nx.abs() |> Nx.reduce_max() |> Nx.to_number())
 
-    for r <- 0..(rows - 1), r != row do
+    for r <- 0..(rows - 1), r not in chunks do
       assert diff.(y[[0, r]], token_y[[r, 0]]) < 1.0e-5, "token of row #{r}"
       at = Enum.at(pasts, r)
       assert diff.(present_k[[r, .., at]], token_k[[r, .., at]]) == 0.0
     end
 
-    assert diff.(y[[0, rows..(s - 1)]], chunk_y[0]) < 1.0e-5
-    span = Enum.at(pasts, row)..(Enum.at(pasts, row) + chunk - 1)
-    assert diff.(present_k[[row, .., span]], chunk_k[[0, .., span]]) == 0.0
-    assert diff.(present_v[[row, .., span]], chunk_v[[0, .., span]]) == 0.0
+    # Compare every chunk with a separate step of its row.
+    for {row, i} <- Enum.with_index(chunks) do
+      start = rows + i * chunk
+      part = &Nx.slice_along_axis(&1, start, chunk, axis: 1)
+      past = &Nx.slice_along_axis(&1, row, 1, axis: 0)
+      chunk_bias = bias |> past.() |> Nx.slice_along_axis(start, chunk, axis: 2)
+      chunk_lengths = Nx.tensor([Enum.at(pasts, row) + chunk - 1], type: :s32)
+
+      {chunk_y, chunk_k, chunk_v} =
+        run.(
+          node,
+          part.(q),
+          part.(k),
+          part.(v),
+          past.(past_k),
+          past.(past_v),
+          chunk_lengths,
+          chunk_bias
+        )
+
+      assert diff.(y[[0, start..(start + chunk - 1)]], chunk_y[0]) < 1.0e-5
+      span = Enum.at(pasts, row)..(Enum.at(pasts, row) + chunk - 1)
+      assert diff.(present_k[[row, .., span]], chunk_k[[0, .., span]]) == 0.0
+      assert diff.(present_v[[row, .., span]], chunk_v[[0, .., span]]) == 0.0
+    end
   end
 
   # MLX 0.32.4 has fused kernels for some head sizes. With 16 queries, a head size of 60 pads

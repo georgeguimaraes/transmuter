@@ -97,7 +97,7 @@ defmodule Transmuter.Generation do
 
   A step of a group runs all its rows at its width, also the rows that only take a new token, so a step of a short prompt in a group of many rows costs the width for each row: for Qwen3-0.6B fp16 with 48 rows on CUDA (RTX 3060), 49 ms at width 16 against 13 ms at width 1. Ragged steps remove this cost.
 
-  In `:in_place`, unless `ragged_prompts: false`, a decoder whose graph allows it runs the prompts of new rows in ragged steps, and not in joins. A ragged step has one sequence of tokens: the token of each row, and then a chunk of at most 256 tokens of the prompt of one row, padded to 16, 64, 128 or 256 tokens. So the step reads the weights one time for the new tokens and for the chunk, and the chunk does not cost its width for each row. GroupQueryAttention splits the sequence by row: each row writes its token after its valid rows and reads its own buffer, and the chunk writes its rows after the valid rows of its row, with a causal mask. The token of the chunk row goes after the chunk, into a row that the next step overwrites, so the chunk needs its width and one more row. The lm_head reads the token of each row and the last real token of the chunk. The other rows with a prompt wait for the chunk row to end its prompt. The other nodes of the graph must compute each token alone: a value with the batch of the buffers, such as one of the attention mask, may reach only the past, the lengths and the attention bias of GroupQueryAttention. A bias that mixes the rows and the tokens, such as the key-padding bias of Gemma 3, is taken for each token from its own row. The position offset of `Transmuter.Generation.MergedDecoder`, as in Apertus, has a value for each token of a ragged step when its reads line up with the tokens. Qwen3, SmolLM2, SmolVLM, Gemma 3 and Apertus pass this check, and so does each decoder in `:in_place` of the tables of [Tested models](guides/tested_models.md). Other decoders, and the decoders with `ragged_prompts: false`, run the prompts of new rows in joins. On a mix of 512 ShareGPT prompts with Qwen3-0.6B fp16 on CUDA (RTX 3060) and 8 decode steps for each call, ragged steps gave 18%, 26% and 36% more output tokens per second than the steps of new rows alone, with 16, 32 and 48 rows and the cuDNN attention, and 10% and 14% with 16 and 32 rows and the attention of Nx.
+  In `:in_place`, unless `ragged_prompts: false`, a decoder whose graph allows it runs the prompts of new rows in ragged steps, and not in joins. A ragged step reads the weights once for the token of each row and up to two prompt chunks. The first two pending rows share a budget of 256 prompt tokens. Each chunk pads to the same width of 16, 64 or 128 tokens. A single chunk can also use 256 tokens. GroupQueryAttention reads each row's own buffer with a causal mask. Each chunk starts after the valid keys of its row. The token of that row goes after the padded chunk, so the chunk needs one extra cache position. The lm_head reads the last real token of each chunk and the token of each decoding row. The other nodes of the graph must compute each token alone: a value with the batch of the buffers, such as one of the attention mask, may reach only the past, the lengths and the attention bias of GroupQueryAttention. A bias that mixes the rows and the tokens, such as the key-padding bias of Gemma 3, is taken for each token from its own row. The position offset of `Transmuter.Generation.MergedDecoder`, as in Apertus, has a value for each token of a ragged step when its reads line up with the tokens. Qwen3, SmolLM2, SmolVLM, Gemma 3 and Apertus pass this check, and so does each decoder in `:in_place` of the tables of [Tested models](guides/tested_models.md). Other decoders, and the decoders with `ragged_prompts: false`, run the prompts of new rows in joins. On a mix of 512 ShareGPT prompts with Qwen3-0.6B fp16 on CUDA (RTX 3060) and 8 decode steps for each call, ragged steps gave 18%, 26% and 36% more output tokens per second than the steps of new rows alone, with 16, 32 and 48 rows and the cuDNN attention, and 10% and 14% with 16 and 32 rows and the attention of Nx.
 
   ## Recurrent state
 
@@ -143,9 +143,13 @@ defmodule Transmuter.Generation do
   @offset "transmuter.select.offset"
   # The position of the last token of each row in a step, see keep_last_logits/1.
   @logit_index "transmuter.logit_index"
-  # The row of the chunk of a ragged step, and the widths of the chunk, see chunk_steps/1.
+  # The row indices and equal chunk widths of a ragged step (see chunk_steps/1).
   @chunk_row "transmuter.chunk_row"
   @chunk_widths [16, 64, 128, 256]
+  @chunk_shapes for count <- 1..2,
+                    width <- @chunk_widths,
+                    count * width <= List.last(@chunk_widths),
+                    do: {count, width}
   # One extra decode shape below the two-pass threshold of MLX.
   @short_keys 512
   # The attention mask in the layout of ONNX in :in_place, see token_mask/2.
@@ -980,8 +984,8 @@ defmodule Transmuter.Generation do
     end
   end
 
-  # Gives each GroupQueryAttention the row of the chunk of a ragged step (see "Batches"): one
-  # sequence of tokens, the token of each row and then a chunk of the prompt of one row. The op
+  # Gives each GroupQueryAttention the chunk rows of a ragged step (see "Batches").
+  # The sequence has one token per row followed by the prompt chunks. The op
   # splits the sequence by the rows of the buffers. So the other nodes must compute each token
   # alone, without the batch of the buffers, which holds when the lm_head reads one token of
   # each row from @logit_index (see keep_last_logits/1), each GroupQueryAttention counts its rows
@@ -1001,7 +1005,7 @@ defmodule Transmuter.Generation do
         model
         | nodes: gqa_input(model, 11, @chunk_row),
           inputs: model.inputs ++ [@chunk_row],
-          input_types: Map.put(model.input_types, @chunk_row, {:s64, [1]})
+          input_types: Map.put(model.input_types, @chunk_row, {:s64, ["chunks"]})
       }
     end
   end
@@ -2282,7 +2286,8 @@ defmodule Transmuter.Generation do
       end
 
     run_items(ctx, :run, step_items)
-    run_items(ctx, :run, chunk_items(ctx, rows, capacities))
+    chunks = chunk_items(ctx, rows, capacities)
+    run_items(ctx, :run, chunks)
 
     if opts[:prefixes], do: compile_prefixes(ctx, rows, capacities)
 
@@ -2327,7 +2332,7 @@ defmodule Transmuter.Generation do
       finish(move(ctx, open(ctx, rows, capacity), capacity))
     end
 
-    length(shapes)
+    length(shapes) + length(chunks)
   end
 
   defp step_shapes(ctx, capacities, encoders) do
@@ -2351,18 +2356,23 @@ defmodule Transmuter.Generation do
         do: {capacity, size, past, encoder}
   end
 
-  # The ragged steps (see chunk_steps/1) of each width of @chunk_widths at each capacity that
-  # holds the chunk and the token of its row after it. Row 0 takes a new token, and row 1 the
-  # chunk. The step of row 0 before the chunk runs on `ctx`, so the compile of the calls
-  # records the ragged step (see run_items/3).
+  # Warm each chunk count and width that fits. Row 0 decodes while the next
+  # rows join. Ignore EOS on the first step so that row 0 stays active.
   defp chunk_items(ctx, rows, capacities) do
     if prompt_path(ctx) == :ragged and rows > 1 do
-      for capacity <- capacities, width <- @chunk_widths, width < capacity do
+      for capacity <- capacities,
+          {count, width} <- @chunk_shapes,
+          count < rows,
+          width < capacity do
+        chunks =
+          for row <- 1..count,
+              do: %{row: row, prompt: List.duplicate(0, width), seed: 0, budget: 2}
+
         fn item_ctx ->
           first = %{row: 0, prompt: [0], seed: 0, budget: 3}
-          group = next(ctx, admit(ctx, open(ctx, rows, capacity), [first]))
-          chunk = %{row: 1, prompt: List.duplicate(0, width), seed: 0, budget: 2}
-          finish(next(item_ctx, admit(item_ctx, group, [chunk])))
+          group = next(%{ctx | eos: []}, admit(ctx, open(ctx, rows, capacity), [first]))
+
+          finish(next(item_ctx, admit(item_ctx, group, chunks)))
         end
       end
     else
@@ -2535,13 +2545,13 @@ defmodule Transmuter.Generation do
   # join_features/3.
   def compile_features(ctx, rows, features) do
     widths = ctx.widths.with_cache ++ if(merged?(ctx), do: ctx.widths.without_cache, else: [])
-    chunks = if prompt_path(ctx) == :ragged, do: @chunk_widths, else: []
+    chunks = if prompt_path(ctx) == :ragged, do: @chunk_shapes, else: []
 
     shapes =
       for(width <- Enum.uniq(widths), do: {rows, width}) ++
-        for(width <- chunks, do: {1, rows + width})
+        for({count, width} <- chunks, count < rows, do: {1, rows + count * width})
 
-    compile_slots(ctx, rows, power_of_two(ctx.max_capacity), shapes, features)
+    compile_slots(ctx, rows, power_of_two(ctx.max_capacity), Enum.uniq(shapes), features)
   end
 
   # The slots of `rows` rows of `slot` rows, a write of each power of two of rows up to a slot,
@@ -3548,12 +3558,14 @@ defmodule Transmuter.Generation do
 
   # The rows that the buffers need after a step of `shape` (see plan/4), from rows of `lengths`
   # whose longest row has `longest` rows. Each row writes the width of a step after its length.
-  # In a ragged step, each row writes one token after its length, and the chunk row writes the
-  # chunk and then its token (see chunk_steps/1).
+  # In a ragged step, each row writes one token after its chunk, if any.
   defp step_end(longest, _lengths, width) when is_integer(width), do: longest + width
 
-  defp step_end(longest, lengths, {:chunk, row, width}),
-    do: max(longest + 1, Enum.at(lengths, row) + width + 1)
+  defp step_end(longest, lengths, {:chunk, rows, width}) do
+    Enum.reduce(rows, longest + 1, fn row, stop ->
+      max(stop, Enum.at(lengths, row) + width + 1)
+    end)
+  end
 
   # The tokens of each row in the next step, and the tokens of the prompts that are left after
   # it. A row with a new token takes it. A row with a prompt takes a part of it from the front:
@@ -3566,27 +3578,24 @@ defmodule Transmuter.Generation do
   # ended. A part of @join_tokens can pass it, because the rows that admitted the request
   # counted it (see rows_needed/3). The shape of such a step is its width (see step_width/2).
   #
-  # With the :ragged path (see prompt_path/1), while a row takes a new token, the first row
-  # with a prompt left takes a chunk of it instead, and the other rows with a prompt wait. The
-  # chunk writes its padded width and the token of its row after the length of the row, so the
-  # chunk must fit the largest capacity. If no chunk fits, the row takes one token
-  # in a regular step. Otherwise the shape is
-  # {:chunk, row, width}, with the smallest of them that holds the chunk (see chunk_steps/1).
-  # The rows that admitted the request counted that width (see rows_needed/3).
+  # A ragged step packs up to two pending rows in row order. Each gets the same
+  # padded width and writes its extra token after the chunk. rows_needed/3 and
+  # fit_next/2 use this same plan, including the padding on the shorter prompt.
   defp plan(ctx, group, lengths, widths) do
     running? =
       Enum.any?(Enum.zip(group.new, group.done), &match?({token, false} when token != nil, &1))
 
-    room = room(ctx, %{lengths: lengths, done: group.done})
-    ragged? = running? and prompt_path(ctx) == :ragged
-    chunk_row = ragged? and Enum.find_index(group.left, &(&1 != []))
-    chunks = chunk_row && chunk_widths(ctx, Enum.at(lengths, chunk_row))
+    {rows, size} =
+      if running? and prompt_path(ctx) == :ragged do
+        chunk_plan(ctx, group.left, lengths)
+      else
+        room = room(ctx, %{lengths: lengths, done: group.done})
 
-    shortest =
-      group.left |> Enum.reject(&(&1 == [])) |> Enum.map(&length/1) |> Enum.min(fn -> 0 end)
+        shortest =
+          group.left |> Enum.reject(&(&1 == [])) |> Enum.map(&length/1) |> Enum.min(fn -> 0 end)
 
-    size =
-      if chunk_row, do: List.last(chunks, 1), else: part_size(running?, shortest, room, widths)
+        {[], part_size(running?, shortest, room, widths)}
+      end
 
     {parts, left} =
       [group.left, group.new, group.done, Enum.to_list(0..(length(group.left) - 1))]
@@ -3597,26 +3606,41 @@ defmodule Transmuter.Generation do
         [[], _token, _done?, _row] ->
           {[], []}
 
-        [left, _token, _done?, row] when chunk_row == false or row == chunk_row ->
-          Enum.split(left, size)
-
-        [left, _token, _done?, _row] ->
-          {[], left}
+        [left, _token, _done?, row] ->
+          if rows == [] or row in rows, do: Enum.split(left, size), else: {[], left}
       end)
       |> Enum.unzip()
 
-    if chunk_row && chunks != [],
-      do:
-        {parts, left, {:chunk, chunk_row, width_for(length(Enum.at(parts, chunk_row)), chunks)}},
-      else: {parts, left, step_width(parts, widths)}
+    shape = if rows != [] and size > 1, do: {:chunk, rows, size}, else: step_width(parts, widths)
+    {parts, left, shape}
   end
 
-  # The widths of @chunk_widths whose chunk and token fit the largest capacity after `length`
-  # rows (see plan/4).
-  defp chunk_widths(%{max_capacity: nil}, _length), do: @chunk_widths
+  # Prefer two chunks within the shared budget. If the smallest chunk cannot
+  # fit, the first pending row takes one token in a regular step.
+  defp chunk_plan(ctx, left, lengths) do
+    pending = for {tokens, row} <- Enum.with_index(left), tokens != [], do: row
 
-  defp chunk_widths(ctx, length),
-    do: Enum.filter(@chunk_widths, &(length + &1 + 1 <= ctx.max_capacity))
+    case Enum.take(pending, 2) do
+      [] ->
+        {[], 1}
+
+      rows ->
+        Enum.find_value(length(rows)..1//-1, {[hd(rows)], 1}, fn count ->
+          selected = Enum.take(rows, count)
+          past = Enum.max(Enum.map(selected, &Enum.at(lengths, &1)))
+
+          widths =
+            for {^count, width} <- @chunk_shapes,
+                is_nil(ctx.max_capacity) or past + width + 1 <= ctx.max_capacity,
+                do: width
+
+          if widths != [] do
+            longest = Enum.max(Enum.map(selected, &length(Enum.at(left, &1))))
+            {selected, Enum.find(widths, List.last(widths), &(&1 >= longest))}
+          end
+        end)
+    end
+  end
 
   # The most tokens of a prompt in the next step, see plan/4: @join_tokens when another row
   # takes a new token. Otherwise the smallest width that fits the room and holds the shortest
@@ -3765,9 +3789,7 @@ defmodule Transmuter.Generation do
   # have the same number of tokens. The selection of the step reads the logits at the last
   # real token of each row.
   #
-  # A ragged step of the shape {:chunk, row, width} (see plan/4) has one sequence of tokens:
-  # the token of each row, a padding token for the chunk row, and then the chunk of the chunk
-  # row with padding tokens up to `width` (see chunk_steps/1).
+  # A ragged step has one token per row (padding for each chunk row), then the padded chunks.
   defp step(ctx, state, parts, selection, shape \\ 1) do
     counts = Enum.map(parts, &length/1)
     {tokens, segments, n} = step_tokens(parts, counts, shape)
@@ -3843,14 +3865,18 @@ defmodule Transmuter.Generation do
   # The tokens of a step as the decoder takes them, {rows, n} or one sequence in a ragged step,
   # the row and the tokens of each part of them in order, and the rows that the step writes
   # after the write offset of :append.
-  defp step_tokens(parts, _counts, {:chunk, row, width}) do
+  defp step_tokens(parts, _counts, {:chunk, rows, width}) do
     firsts =
-      for {part, r} <- Enum.with_index(parts), do: if(r == row, do: 0, else: List.first(part, 0))
+      for {part, r} <- Enum.with_index(parts), do: if(r in rows, do: 0, else: List.first(part, 0))
 
-    chunk = Enum.at(parts, row)
-    chunk = chunk ++ List.duplicate(0, width - length(chunk))
+    chunks =
+      for row <- rows do
+        part = Enum.at(parts, row)
+        {row, part ++ List.duplicate(0, width - length(part))}
+      end
+
     segments = for {token, r} <- Enum.with_index(firsts), do: {r, [token]}
-    {[firsts ++ chunk], segments ++ [{row, chunk}], width + 1}
+    {[firsts ++ Enum.flat_map(chunks, &elem(&1, 1))], segments ++ chunks, width + 1}
   end
 
   defp step_tokens(parts, counts, width) do
@@ -4416,10 +4442,8 @@ defmodule Transmuter.Generation do
   defp runs(lists), do: Enum.map(lists, &runs/1)
 
   #
-  # In a ragged step of the shape {:chunk, row, width} (see step/5), the mask of each row has
-  # ones for its valid rows and its token, and the mask of the chunk row also for the chunk,
-  # before its token. The logits of each row are at its token, and those of the chunk row at
-  # the last real token of the chunk.
+  # Each chunk row adds its padded width to its mask and takes its logits at
+  # its last real token. Each decoding row takes its logits at its own token.
   defp step_inputs(ctx, state, tokens, counts, shape \\ 1, steps \\ 1) do
     n = length(hd(tokens))
 
@@ -4460,7 +4484,7 @@ defmodule Transmuter.Generation do
       @position_offset => runs(offsets),
       @key_mask => masks,
       @logit_index => runs(logit_index),
-      @chunk_row => runs([chunk_row])
+      @chunk_row => runs(chunk_row)
     }
 
     inputs =
@@ -4530,39 +4554,46 @@ defmodule Transmuter.Generation do
   end
 
   # The rows of the mask of each row of a step, the positions of the tokens, the position offset
-  # of MergedDecoder, the index of the logits of each row and the chunk row (see step_inputs/5).
+  # of MergedDecoder, the logit indices and the chunk rows (see step_inputs/5).
   # The graph of a decoder with the offset counts the positions of a step from the capacity,
   # so in a ragged step, token t of the sequence, at position capacity + t, takes the offset of
   # its own position.
-  defp step_layout(ctx, state, counts, _n, {:chunk, row, width}) do
+  defp step_layout(ctx, state, counts, _n, {:chunk, chunks, width}) do
     rows = length(counts)
 
     ends =
       for {past, r} <- Enum.with_index(state.lengths),
-          do: past + 1 + if(r == row, do: width, else: 0)
+          do: past + 1 + if(r in chunks, do: width, else: 0)
 
-    last = rows + Enum.at(counts, row) - 1
-    logit_index = [for(r <- 0..(rows - 1), do: [if(r == row, do: last, else: r)])]
-    positions = chunk_positions(ctx, state, row, width)
+    last =
+      for {r, i} <- Enum.with_index(chunks),
+          into: %{},
+          do: {r, rows + i * width + Enum.at(counts, r) - 1}
+
+    logit_index = [for(r <- 0..(rows - 1), do: [Map.get(last, r, r)])]
+    positions = chunk_positions(ctx, state, chunks, width)
 
     offsets =
       if @position_offset in ctx.model.inputs,
         do: [Enum.with_index(hd(positions), fn p, t -> p - state.capacity - t end)],
         else: []
 
-    {ends, positions, offsets, logit_index, row}
+    {ends, positions, offsets, logit_index, chunks}
   end
 
   defp step_layout(ctx, state, counts, n, _width) do
     logit_index = for count <- counts, do: [[max(count - 1, 0)]]
     offsets = position_offset(ctx, state)
-    {Enum.map(state.lengths, &(&1 + n)), positions(ctx, state, n), offsets, logit_index, 0}
+    {Enum.map(state.lengths, &(&1 + n)), positions(ctx, state, n), offsets, logit_index, [0]}
   end
 
   # The positions of a ragged step (see step_inputs/5): the position of the token of each row,
-  # and then those of the chunk of `row`, as one sequence.
-  defp chunk_positions(ctx, state, row, width) do
-    sequence = fn tokens, chunk -> [Enum.map(tokens, &hd/1) ++ Enum.at(chunk, row)] end
+  # then those of the chunks in their packed order.
+  defp chunk_positions(ctx, state, chunks, width) do
+    sequence = fn tokens, chunk ->
+      [Enum.map(tokens, &hd/1) ++ Enum.flat_map(chunks, &Enum.at(chunk, &1))]
+    end
+
     tokens = positions(ctx, state, 1)
     chunk = positions(ctx, state, width)
     {_type, dims} = Map.get(ctx.model.input_types, "position_ids", {:s64, [nil, nil]})

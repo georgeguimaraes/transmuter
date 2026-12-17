@@ -103,12 +103,10 @@ defmodule Transmuter.Ops.Transformer do
   # buffer is as long as total_sequence_length it is a static cache, and every decode
   # step keeps the same shapes.
   #
-  # Transmuter.Generation can add the chunk row and the mask whose width bounds
-  # the keys that a decode step reads. A ragged step has a
-  # batch of one sequence of rows + C tokens for the rows of the buffers: the first token of
-  # each row, then C tokens of the chunk row. Each row writes its token at seqlens_k, and the
-  # chunk goes before the token of its row, at seqlens_k - C of that row. A step whose batch
-  # is the batch of the buffers runs as the ONNX op, and the row is not read.
+  # Transmuter.Generation can add the chunk rows and a mask that bounds the
+  # decode reads. A ragged sequence has one token per row, then one chunk of
+  # width C per selected row. Each row writes its token at seqlens_k. Its
+  # chunk starts at seqlens_k - C. Regular steps ignore the chunk rows.
   defp op(node = %{op_type: "GroupQueryAttention", domain: "transmuter"}, inputs) do
     {inputs, extra} = Enum.split(inputs, 11)
     [row, window] = optional(extra, 2)
@@ -605,12 +603,14 @@ defmodule Transmuter.Ops.Transformer do
     # and the position offset of the first query of each sequence of the attention.
     {token_rows, positions, writes, offsets} =
       if ragged? do
-        chunk = s - rows
+        count = Nx.axis_size(row, 0)
+        width = div(s - rows, count)
         row = Nx.as_type(row, :s64)
-        start = seqlens |> Nx.take(row) |> Nx.subtract(chunk)
-        token_rows = Nx.concatenate([Nx.iota({rows}, type: :s64), Nx.broadcast(row, {chunk})])
-        positions = Nx.concatenate([seqlens, Nx.add(start, Nx.iota({chunk}, type: :s64))])
-        positions = Nx.new_axis(positions, 0)
+        start = seqlens |> Nx.take(row) |> Nx.subtract(width)
+        chunk_rows = Nx.broadcast(Nx.new_axis(row, 1), {count, width})
+        token_rows = Nx.concatenate([Nx.iota({rows}, type: :s64), Nx.flatten(chunk_rows)])
+        chunk_positions = Nx.add(Nx.new_axis(start, 1), Nx.iota({width}, type: :s64))
+        positions = Nx.concatenate([seqlens, Nx.flatten(chunk_positions)]) |> Nx.new_axis(0)
         {Nx.new_axis(token_rows, 0), positions, positions, {seqlens, start}}
       else
         offsets = Nx.add(seqlens, 1 - s)
@@ -637,18 +637,25 @@ defmodule Transmuter.Ops.Transformer do
     out =
       case offsets do
         {seqlens, start} ->
-          # The token of each row is a query of one row on the buffer of its row, and the
-          # chunk is a query of C rows on the buffer of the chunk row.
+          # Decode once for all rows. Batch the equal-width chunks on their
+          # own KV rows so the causal mask starts at each row's own offset.
+          count = Nx.axis_size(row, 0)
           head_size = elem(Nx.shape(q), 3)
           tokens = q |> Nx.slice_along_axis(0, rows, axis: 2) |> Nx.transpose(axes: [2, 1, 0, 3])
-          chunk = Nx.slice_along_axis(q, rows, s - rows, axis: 2)
-          row = Nx.as_type(row, :s64)
+
+          chunk =
+            q
+            |> Nx.slice_along_axis(rows, s - rows, axis: 2)
+            |> Nx.reshape({heads, count, :auto, head_size})
+            |> Nx.transpose(axes: [1, 0, 2, 3])
+
           [row_k, row_v] = for t <- [present_k, present_v], do: Nx.take(t, row, axis: 0)
           {token_bias, chunk_bias} = ragged_bias(attention_bias, rows, row, s)
           tokens = attend_sequences(node, tokens, present_k, present_v, seqlens, token_bias)
           chunk = attend_sequences(node, chunk, row_k, row_v, start, chunk_bias)
           tokens = tokens |> from_heads() |> Nx.reshape({1, rows, heads * head_size})
-          Nx.concatenate([tokens, from_heads(chunk)], axis: 1)
+          chunk = chunk |> from_heads() |> Nx.reshape({1, s - rows, heads * head_size})
+          Nx.concatenate([tokens, chunk], axis: 1)
 
         offsets ->
           width = if window && Nx.axis_size(window, 1) < capacity, do: Nx.axis_size(window, 1)
@@ -661,11 +668,9 @@ defmodule Transmuter.Ops.Transformer do
     [out, present_k, present_v]
   end
 
-  # The attention bias of a ragged step for the token of each row and for the chunk. The graph
-  # gives the bias of each row of the buffers and each token of the sequence, {R, N, S, keys},
-  # with 1 on the axes that it broadcasts. Token t of the sequence reads the keys of its own
-  # row, so it takes the bias of the pair (row of t, t): the token of row r takes [r, :, r] and
-  # the chunk takes [row, :, rows..s - 1].
+  # The bias has axes {rows, heads, queries, keys}, some of which can broadcast.
+  # Decode token r takes query r of row r. Chunk i takes its own row and the
+  # query range that starts at rows + i * width.
   defp ragged_bias(nil, _rows, _row, _s), do: {nil, nil}
 
   defp ragged_bias(bias, rows, row, s) do
@@ -690,7 +695,18 @@ defmodule Transmuter.Ops.Transformer do
       end
 
     chunk = if batch == rows, do: Nx.take(bias, row, axis: 0), else: bias
-    chunk = if queries == s, do: Nx.slice_along_axis(chunk, rows, s - rows, axis: 2), else: chunk
+
+    chunk =
+      if queries == s do
+        count = Nx.axis_size(row, 0)
+        width = div(s - rows, count)
+        index = Nx.add(Nx.iota({count, 1, width, 1}), rows)
+        index = Nx.broadcast(index, {count, heads, width, keys})
+        Nx.take_along_axis(Nx.broadcast(chunk, {count, heads, s, keys}), index, axis: 2)
+      else
+        chunk
+      end
+
     {tokens, chunk}
   end
 

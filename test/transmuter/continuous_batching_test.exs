@@ -656,13 +656,13 @@ defmodule Transmuter.ContinuousBatchingTest do
   end
 
   # A server with compile_steps runs one step of each shape before it starts. A stream
-  # starts in an idle group. A prompt of 80 tokens joins it in a chunk of 128 tokens.
+  # starts in an idle group. Two prompts join it while it runs.
   # The answers of 300 tokens take the buffers from 256 to 384 rows.
   # No step of the server compiles.
   test "a server with compile_steps compiles no step for its requests" do
     source = {:hf, "HuggingFaceTB/SmolLM2-135M-Instruct"}
     opts = [strategy: :greedy, max_new_tokens: 300, min_new_tokens: 300] ++ @opts
-    spec = [source: source, slots: 2, capacity: 512, compile_steps: true] ++ opts
+    spec = [source: source, slots: 3, capacity: 512, compile_steps: true] ++ opts
     server = start_supervised!({ContinuousBatching, spec})
     parent = self()
     id = make_ref()
@@ -697,7 +697,7 @@ defmodule Transmuter.ContinuousBatchingTest do
     :telemetry.detach(id)
     refute_received {^id, [_ | _]}
     assert steps |> Enum.map(& &1.capacity) |> Enum.max() == 384
-    assert Enum.any?(steps, &(&1.admitted > 0 and &1.running > 0))
+    assert steps |> Enum.filter(&(&1.running > 0)) |> Enum.map(& &1.admitted) |> Enum.sum() == 2
     stop_supervised!(ContinuousBatching)
 
     # With a store of prefixes, the second chat reuses the first block of the system prompt of
