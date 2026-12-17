@@ -6,7 +6,7 @@ defmodule Transmuter.Fusion do
 
     * `Pow(x, 2)`, `ReduceMean`, `Add(eps)`, `Sqrt`, then `x / sqrt`, `x * (1 / sqrt)` or `x * Reciprocal(sqrt)`, then `Mul(weight)` becomes `SimplifiedLayerNormalization`.
     * `ReduceMean`, `Sub`, the RMSNorm of the difference, then `Mul(gamma)` and `Add(beta)` becomes `LayerNormalization`.
-    * `MatMul(q, k)`, an optional `Mul` or `Div` by a scale, optional `Cast`s to float types, an optional `Where(keep, scores, fill)` (also before a constant scale, as in GPT-J exports), an optional `Add(mask)`, optional `Cast`s to float types, `Softmax`, optional `Cast`s to float types, an optional pair of `Reshape` and `MatMul(probabilities, v)` becomes `AttentionCore` (see `Transmuter.Ops.Transformer`). GPT-2 exports write the attention core in this way, T5 exports cast the masked scores, and llama2.c exports cast the probabilities two times. When q and k are both a `Mul` by a factor, as the scaled q and k of `scaled_dot_product_attention` in the Florence-2 and moonshine exports, the factors become inputs of `AttentionCore`.
+    * `MatMul(q, k)`, an optional `Mul` or `Div` by a scale, optional `Cast`s to float types, an optional `Where(keep, scores, fill)` or `Where(hide, fill, scores)` (also before a constant scale, as in GPT-J exports), an optional `Add(mask)`, optional `Cast`s to float types, `Softmax`, optional `Cast`s to float types, an optional pair of `Reshape` and `MatMul(probabilities, v)` becomes `AttentionCore` (see `Transmuter.Ops.Transformer`). GPT-2 exports write the attention core in this way, T5 exports cast the masked scores, and llama2.c exports cast the probabilities two times. When q and k are both a `Mul` by a factor, as the scaled q and k of `scaled_dot_product_attention` in the Florence-2 and moonshine exports, the factors become inputs of `AttentionCore`.
 
   `Transmuter.load!/2` also replaces a `GatherElements` that reads rows of a table with a `Gather`. `GatherElements(data, index, axis)` gives `out[..., j, k] = data[..., index[..., j, k], k]`, and `Gather(t, q)` gives `out[..., j, k] = t[q[..., j], k]`. The two are equal when the data repeats a value t only on the axes before `axis`, and the index repeats a value q only on the axes after `axis`. The GPT-J exports read their rotary table in this way: Expand and Tile repeat the static table to the batch, and they repeat `Unsqueeze(positions, -1)` to the width of the table. A `Gather` of a static table at the positions is a position read that `Transmuter.Generation.MergedDecoder` knows, so such a decoder can run with a KV buffer. The rewrite uses the static extents that the constants and the shape operators give (`Shape`, `Gather`, `Concat`, `Unsqueeze`, `ConstantOfShape`, `Range`, `Expand`, `Tile` and `Reshape`), with an unknown extent for a dynamic size. It holds when:
 
@@ -23,6 +23,7 @@ defmodule Transmuter.Fusion do
   A subgraph matches only when the replacement computes the same function:
 
     * The exponent is 2, the numerator of `1 / sqrt` is 1, and eps and a `Mul` scale are constants with one value. A `Div` by a value that is not a constant becomes the divisor input of `AttentionCore`, which reads it when the graph runs.
+    * A division of q by a positive scalar can supply the attention scale. A mask can broadcast directly or through `Expand(mask, Shape(scores))`.
     * The fill of the `Where` is a constant of at most -1.0e4, so the hidden keys get no weight. A `Where` before a constant scale has a fill that is at most -1.0e4 after the scale.
     * Eps is an f32, f16 or bf16 value. It has the type of x, so x is not f64.
     * `ReduceMean` reduces the axis -1 and keeps it.
@@ -234,7 +235,8 @@ defmodule Transmuter.Fusion do
         attribute: [
           %AttributeProto{name: "scale", type: :FLOAT, f: scores.scale},
           %AttributeProto{name: "axis", type: :INT, i: Ops.attr(softmax, "axis", default_axis)},
-          %AttributeProto{name: "fill", type: :FLOAT, f: scores.fill}
+          %AttributeProto{name: "fill", type: :FLOAT, f: scores.fill},
+          %AttributeProto{name: "inverted", type: :INT, i: scores.inverted}
         ]
       }
 
@@ -273,30 +275,42 @@ defmodule Transmuter.Fusion do
   # optional Where that keeps the scores of some keys and gives the others a fill of at most
   # -1.0e4, which gives them no weight. Returns the MatMul and the parts of the scores.
   defp scores(ctx, name) do
-    {name, keep, fill, kept} = kept(ctx, name)
+    {name, keep, fill, inverted, kept} = kept(ctx, name)
     {name, cast} = through_cast(ctx, name)
     {product, scale, divisor, scaled} = scaled(ctx, name)
 
     # The Where can also come before a constant scale, as in the GPT-J exports: Where(keep, s,
     # fill) * scale is Where(keep, s * scale, fill * scale), which hides the keys when the
     # scaled fill is at most -1.0e4.
-    {product, keep, fill, kept} =
+    {product, keep, fill, inverted, kept} =
       if kept == [] and divisor == "",
         do: kept(ctx, product, scale),
-        else: {product, keep, fill, kept}
+        else: {product, keep, fill, inverted, kept}
 
     if qk = op(ctx, product, "MatMul") do
-      {operands, factored} = factors(ctx, qk.input)
+      {[q, k, factors], factored} = factors(ctx, qk.input)
+      {q, scale, divided} = if divisor == "", do: query_scale(ctx, q, scale), else: {q, scale, []}
 
       {qk,
        %{
-         operands: operands,
+         operands: [q, k, factors],
+         inverted: inverted,
          scale: scale,
          divisor: divisor,
          keep: keep,
          fill: fill,
-         nodes: kept ++ cast ++ scaled ++ factored
+         nodes: kept ++ cast ++ scaled ++ factored ++ divided
        }}
+    end
+  end
+
+  defp query_scale(ctx, name, scale) do
+    with %{input: [q, divisor]} = node <- op(ctx, name, "Div"),
+         1 <- ctx.uses[name],
+         d when is_float(d) and d > 0 <- float_scalar(ctx, divisor) do
+      {q, scale / d, [node]}
+    else
+      _ -> {name, scale, []}
     end
   end
 
@@ -317,11 +331,33 @@ defmodule Transmuter.Fusion do
   defp factored(ctx, [a, b]), do: if(scalar(ctx, a), do: [b, a], else: [a, b])
 
   defp kept(ctx, name, scale \\ 1.0) do
-    with where = %{input: [keep, scores, fill]} <- op(ctx, name, "Where"),
-         value when is_float(value) and value * scale <= -1.0e4 <- float_scalar(ctx, fill) do
-      {scores, keep, value * scale, [where]}
+    with %{input: [mask, yes, no]} = where <- op(ctx, name, "Where"),
+         {scores, fill, inverted} <-
+           Enum.find_value([{yes, no, 0}, {no, yes, 1}], fn {scores, fill, inverted} ->
+             value = float_scalar(ctx, fill)
+             if is_float(value) and value * scale <= -1.0e4, do: {scores, value * scale, inverted}
+           end) do
+      {mask, nodes} = broadcast_mask(ctx, mask, scores)
+      {scores, mask, fill, inverted, [where | nodes]}
     else
-      _ -> {name, "", 0.0, []}
+      _ -> {name, "", 0.0, 0, []}
+    end
+  end
+
+  # Where already broadcasts the mask to the scores. Remove the shape dependency
+  # so the attention kernel can read the compact mask without computing the scores.
+  defp broadcast_mask(ctx, mask, scores) do
+    {input, casts} =
+      case op(ctx, mask, "Cast") do
+        %{input: [x]} = cast -> if Ops.attr(cast, "to") == 9, do: {x, [cast]}, else: {mask, []}
+        nil -> {mask, []}
+      end
+
+    with %{input: [base, shape]} = expand <- op(ctx, input, "Expand"),
+         %{input: [^scores], attribute: []} = shape_node <- op(ctx, shape, "Shape") do
+      {base, [expand, shape_node | casts]}
+    else
+      _ -> {mask, []}
     end
   end
 

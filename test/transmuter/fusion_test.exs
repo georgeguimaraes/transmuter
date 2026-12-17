@@ -246,6 +246,78 @@ defmodule Transmuter.FusionTest do
     assert_same_outputs(model, Map.put(inputs, "sqrt_d", Nx.tensor(8.0)))
   end
 
+  test "a finite fill still receives the bias that follows Where", %{tmp_dir: dir} do
+    nodes = [
+      node("MatMul", ["q", "kt"], ["qk"]),
+      node("Where", ["hide", "fill", "qk"], ["masked"]),
+      node("Add", ["masked", "bias"], ["scores"]),
+      node("Softmax", ["scores"], ["probs"], axis: -1),
+      node("MatMul", ["probs", "v"], ["y"])
+    ]
+
+    inputs = %{
+      "q" => Nx.tensor([[[0.0]]]),
+      "kt" => Nx.tensor([[[0.0, 0.0]]]),
+      "v" => Nx.tensor([[[1.0], [0.0]]]),
+      "bias" => Nx.tensor([10_000.0, 0.0]),
+      "hide" => Nx.tensor([1, 0], type: :u8)
+    }
+
+    model = write(dir, nodes, %{"fill" => Nx.tensor(-10_000.0)}, Map.keys(inputs), ["y"])
+    assert_same_outputs(model, inputs)
+  end
+
+  test "a hidden score that overflows f16 does not enter the softmax", %{tmp_dir: dir} do
+    nodes = [
+      node("MatMul", ["q", "kt"], ["qk"]),
+      node("Where", ["hide", "fill", "qk"], ["scores"]),
+      node("Softmax", ["scores"], ["probs"], axis: -1),
+      node("MatMul", ["probs", "v"], ["y"])
+    ]
+
+    inputs = %{
+      "q" => Nx.tensor([[[512.0]]], type: :f16),
+      "kt" => Nx.tensor([[[512.0, 0.0]]], type: :f16),
+      "v" => Nx.tensor([[[1.0], [0.0]]], type: :f16),
+      "hide" => Nx.tensor([1, 0], type: :u8)
+    }
+
+    model = write(dir, nodes, %{"fill" => Nx.tensor(-65_504.0)}, Map.keys(inputs), ["y"])
+    assert_same_outputs(model, inputs)
+  end
+
+  test "a runtime divisor still applies after the query scale", %{tmp_dir: dir} do
+    nodes = [
+      node("Div", ["q", "root"], ["scaled"]),
+      node("MatMul", ["scaled", "kt"], ["qk"]),
+      node("Div", ["qk", "d"], ["scores"]),
+      node("Softmax", ["scores"], ["probs"], axis: -1),
+      node("MatMul", ["probs", "v"], ["y"])
+    ]
+
+    factors =
+      [
+        node("Mul", ["q", "factor"], ["qs"]),
+        node("Mul", ["kt", "factor"], ["ks"]),
+        node("MatMul", ["qs", "ks"], ["qk"])
+      ] ++ Enum.drop(nodes, 2)
+
+    inputs = %{
+      "q" => @x,
+      "kt" => Nx.transpose(@x, axes: [0, 2, 1]),
+      "v" => @x,
+      "d" => Nx.tensor(64.0)
+    }
+
+    for {graph, constants} <- [
+          {nodes, %{"root" => Nx.tensor(2.0)}},
+          {factors, %{"factor" => Nx.tensor(0.5)}}
+        ] do
+      model = write(dir, graph, constants, Map.keys(inputs), ["y"])
+      assert_same_outputs(model, inputs)
+    end
+  end
+
   # GPT-J exports hide the later keys with a Where before the scale, then divide the scores by
   # a constant and add the padding mask. A Div by a constant and a Where with a large negative
   # fill commute, so the core becomes AttentionCore when the scaled fill stays at most -1.0e4.
@@ -360,6 +432,51 @@ defmodule Transmuter.FusionTest do
       assert Enum.sort(ops(model)) == ops
       assert_same_outputs(model, Map.merge(inputs, given))
     end
+  end
+
+  test "an inverted mask can broadcast from the shape of the scores", %{tmp_dir: dir} do
+    nodes = [
+      node("Div", ["q", "root"], ["scaled"]),
+      node("MatMul", ["scaled", "kt"], ["qk"]),
+      node("Shape", ["qk"], ["shape"]),
+      node("Expand", ["hide", "shape"], ["expanded"]),
+      node("Cast", ["expanded"], ["hidden"], to: 9),
+      node("Where", ["hidden", "fill", "qk"], ["masked"]),
+      node("Softmax", ["masked"], ["probs"], axis: -1),
+      node("MatMul", ["probs", "v"], ["y"])
+    ]
+
+    constants = %{"root" => Nx.tensor(8.0), "fill" => Nx.Constants.min_finite(:f32)}
+    names = ["q", "kt", "v", "hide"]
+    model = write(dir, nodes, constants, names, ["y"])
+    assert ops(model) == ["AttentionCore"]
+
+    {q, key} = Nx.Random.normal(Nx.Random.key(13), shape: {2, 2, 16, 64})
+    {kt, key} = Nx.Random.normal(key, shape: {2, 2, 64, 16})
+    {v, _} = Nx.Random.normal(key, shape: {2, 2, 16, 64})
+
+    hide =
+      Nx.greater_equal(
+        Nx.iota({2, 1, 1, 16}, axis: 3),
+        Nx.reshape(Nx.tensor([10, 0]), {2, 1, 1, 1})
+      )
+
+    inputs = %{"q" => q, "kt" => kt, "v" => v, "hide" => hide}
+    assert_same_outputs(model, inputs)
+
+    for {type, tolerance} <- [f16: 2.0e-3, bf16: 1.6e-2] do
+      half = %{
+        "q" => Nx.as_type(q, type),
+        "kt" => Nx.as_type(kt, type),
+        "v" => Nx.as_type(v, type),
+        "hide" => hide
+      }
+
+      assert_same_outputs(model, half, tolerance)
+    end
+
+    shared = write(dir, nodes, constants, names, ["y", "qk"])
+    refute "AttentionCore" in ops(shared)
   end
 
   # The padding row of a batch hides all its keys with the smallest f32 value, through an
@@ -554,26 +671,26 @@ defmodule Transmuter.FusionTest do
 
   # The fused model gives the outputs of the graph without the rewrite, on Nx.BinaryBackend
   # and compiled with the test backend. On EMLX, the compiled model runs the fused kernels.
-  defp assert_same_outputs(path, inputs) do
+  defp assert_same_outputs(path, inputs, tolerance \\ 1.0e-4) do
     model = Transmuter.load!(path, fuse: false)
     expected = Transmuter.run(model, model.params, inputs)
     fused = Transmuter.load!(path)
-    assert_close(Transmuter.run(fused, fused.params, inputs), expected)
+    assert_close(Transmuter.run(fused, fused.params, inputs), expected, tolerance)
 
     backend = Transmuter.TestBackend.backend()
     fused = Transmuter.load!(path, backend: backend)
     inputs = Map.new(inputs, fn {k, t} -> {k, Nx.backend_transfer(t, backend)} end)
     run = Transmuter.compile(fused, inputs, Transmuter.TestBackend.compiler_opts())
-    assert_close(run.(inputs), expected)
+    assert_close(run.(inputs), expected, tolerance)
   end
 
-  defp assert_close(actual, expected) do
+  defp assert_close(actual, expected, tolerance \\ 1.0e-4) do
     for {name, t} <- expected do
       assert Nx.shape(actual[name]) == Nx.shape(t), name
 
       assert Nx.all_close(Nx.backend_copy(actual[name], Nx.BinaryBackend), t,
-               atol: 1.0e-4,
-               rtol: 1.0e-4
+               atol: tolerance,
+               rtol: tolerance
              )
              |> Nx.to_number() == 1,
              name

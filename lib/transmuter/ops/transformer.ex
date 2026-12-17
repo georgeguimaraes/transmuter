@@ -8,7 +8,7 @@ defmodule Transmuter.Ops.Transformer do
 
   Without the kernel, the attention core builds the scores of the query rows, in f32 or in the wider float type of q and k. When the scores of all rows take more than 256 MiB, the core runs on chunks of query rows, one chunk at a time. The rows split into the fewest chunks whose scores fit in 256 MiB, with the same number of rows in each chunk. A chunk has at least one row, so when the scores of one row take more than 256 MiB, the scores of a chunk take more too. Each row has its own softmax over all keys, so the chunks give the values of all rows at once. For example, a 1540x1540 image in the vision encoder of Ministral 3 has 12100 query rows and scores of 9.4 GB, which become 35 chunks of 346 rows and 268 MB.
 
-  `AttentionCore` (domain `transmuter`) is the attention core that `Transmuter.Fusion` finds in a graph: `softmax(where(keep, q · k * scale / divisor, fill) + mask) · v`, with the `MatMul` broadcasting of ONNX and the softmax along its `axis` attribute. Its inputs are q, k, v and the optional mask, keep, divisor, the two shapes of a `Reshape` pair of the probabilities, the key mask of a KV buffer (see `Transmuter.Generation.MergedDecoder`) and the factors of q and k, which multiply q and k before their product. Its `k` is the right operand of the first `MatMul`. A factor that the host can read becomes part of the scale. It runs as the shared attention core, the kernel on EMLX or the chunks of query rows, when q, k and v are 4-D heads of the same batch, or 3-D with the heads in the batch, the softmax is along the last axis, the masks broadcast to the scores, the host can read the divisor and the `Reshape` pair gives back the shape of the probabilities. The other layouts keep the plain operations of the graph and build the scores of all rows at once: the `MatMul` broadcasting, a divisor tensor, a softmax along another axis and a `Reshape` pair do not split by query row.
+  `AttentionCore` (domain `transmuter`) is the attention core that `Transmuter.Fusion` finds in a graph: `softmax(where(keep, q · k * scale / divisor, fill) + mask) · v`, with the `MatMul` broadcasting of ONNX and the softmax along its `axis` attribute. When `inverted` is 1, a true mask value hides the key. Its inputs are q, k, v and the optional mask, keep, divisor, the two shapes of a `Reshape` pair of the probabilities, the key mask of a KV buffer (see `Transmuter.Generation.MergedDecoder`) and the factors of q and k, which multiply q and k before their product. Its `k` is the right operand of the first `MatMul`. A factor that the host can read becomes part of the scale. It runs as the shared attention core, the kernel on EMLX or the chunks of query rows, when q, k and v are 4-D heads of the same batch, or 3-D with the heads in the batch, the softmax is along the last axis, the masks broadcast to the scores, the host can read the divisor and the `Reshape` pair gives back the shape of the probabilities. The other layouts keep the plain operations of the graph and build the scores of all rows at once: the `MatMul` broadcasting, a divisor tensor, a softmax along another axis and a `Reshape` pair do not split by query row.
   """
 
   @compile {:no_warn_undefined, EMLX.Fast}
@@ -280,31 +280,58 @@ defmodule Transmuter.Ops.Transformer do
   # the fill, at most -1.0e4, which the shared core replaces with the smallest finite value.
   defp attention_core(node, [q, k, v | optional], opset) do
     [mask, keep, divisor, split, merge, keys, q_factor, k_factor] = optional(optional, 8)
+    bias_after_where? = mask != nil and keep != nil
+    keep = if attr(node, "inverted", 0) == 1, do: Nx.equal(keep, 0), else: keep
     keep = keep_keys(keep, keys, scores_shape(q, k))
     {scale, q} = factored(attr(node, "scale"), q, q_factor)
     {scale, k} = factored(scale, k, k_factor)
 
-    {scale, divisor} =
-      case divisor && known?(divisor) && Nx.size(divisor) == 1 &&
-             divisor |> known!("the divisor") |> Nx.reshape({}) |> Nx.to_number() do
-        d when is_number(d) and d != 0 -> {scale / d, nil}
-        _other -> {scale, divisor}
-      end
+    {scale, divisor} = score_divisor(scale, divisor)
 
     batched? = Enum.all?([q, k, v], &(Nx.rank(&1) == 3))
     [q4, k4, v4] = if batched?, do: Enum.map([q, k, v], &Nx.new_axis(&1, 0)), else: [q, k, v]
     last? = attr(node, "axis") in [-1, Nx.rank(q) - 1]
 
-    if divisor == nil and last? and fused_core?(q4, k4, v4, [mask, keep]) and
+    # A bias after Where can restore a hidden key's weight. Preserve that order.
+    if divisor == nil and last? and not bias_after_where? and
+         fused_core?(q4, k4, v4, [mask, keep]) and
          same_shape?(scores_shape(q, k), [split, merge]) do
-      hidden = keep && Nx.equal(keep, 0)
-      opts = %{scale: scale, softcap: 0.0, bias: mask, hidden: hidden, causal: false}
+      {q4, masks} = core_mask(q4, mask, keep)
+      opts = Map.merge(masks, %{scale: scale, softcap: 0.0, causal: false})
       out = attend(q4, Nx.transpose(k4, axes: [0, 1, 3, 2]), v4, opts)
       if batched?, do: Nx.squeeze(out, axes: [0]), else: out
     else
       plain_core(node, [q, k, v, mask, keep, divisor, split, merge], scale, opset)
     end
   end
+
+  defp score_divisor(scale, divisor) do
+    case divisor && known?(divisor) && Nx.size(divisor) == 1 &&
+           divisor |> known!("the divisor") |> Nx.reshape({}) |> Nx.to_number() do
+      d when is_number(d) and d != 0 -> {scale / d, nil}
+      _other -> {scale, divisor}
+    end
+  end
+
+  # cuDNN accepts an additive bias. Where gives a fully hidden row equal scores,
+  # so clear its query and let it attend to all keys with uniform weights.
+  defp core_mask(q, nil, keep) when keep != nil and q.type in [{:f, 16}, {:bf, 16}] do
+    keep = Nx.reshape(keep, rank4(keep))
+    hidden = Nx.equal(keep, 0)
+    visible = Nx.any(keep, axes: [-1], keep_axes: true)
+    q = Nx.multiply(q, visible)
+
+    bias =
+      Nx.select(
+        Nx.logical_and(hidden, visible),
+        Nx.Constants.neg_infinity(q.type),
+        Nx.tensor(0, type: q.type)
+      )
+
+    {q, %{bias: nil, hidden: nil, mask_bias: bias}}
+  end
+
+  defp core_mask(q, mask, keep), do: {q, %{bias: mask, hidden: keep && Nx.equal(keep, 0)}}
 
   # A factor of q or k that the host can read joins the scale. Another factor multiplies
   # the operand, as the Mul of the graph did.
@@ -372,13 +399,8 @@ defmodule Transmuter.Ops.Transformer do
     [q, k, v, mask, divisor]
     |> widen(fn [q, k, v, mask, divisor] ->
       scores = matmul(q, k)
-
-      scores =
-        cond do
-          divisor != nil -> Nx.divide(scores, divisor)
-          scale == 1 -> scores
-          true -> Nx.multiply(scores, scale)
-        end
+      scores = if scale == 1, do: scores, else: Nx.multiply(scores, scale)
+      scores = if divisor, do: Nx.divide(scores, divisor), else: scores
 
       scores
       |> where_kept(keep, attr(node, "fill") || Nx.Constants.min_finite(Nx.type(scores)))
@@ -768,6 +790,7 @@ defmodule Transmuter.Ops.Transformer do
     masks =
       for {name, mask} <- [
             bias: bias,
+            mask_bias: opts[:mask_bias],
             hidden: opts.hidden,
             query_lengths: query_lengths,
             key_lengths: lengths
@@ -804,6 +827,12 @@ defmodule Transmuter.Ops.Transformer do
   # runs in chunks of query rows, because the fallback of MLX builds the scores of all rows
   # at once. The second output is the empty workspace of the block (see
   # Transmuter.Ops.Attention).
+  # The fallback must replace hidden scores. Adding -inf to a score that overflowed
+  # to +inf in an f16 dot would give NaN.
+  defp attention(block = %{masks: [:mask_bias]}, [q, k, v, bias]) do
+    attention(%{block | masks: [:hidden]}, [q, k, v, Nx.not_equal(bias, 0)])
+  end
+
   defp attention(attention, [q, k, v | masks]) do
     opts =
       attention
