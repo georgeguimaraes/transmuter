@@ -655,9 +655,9 @@ defmodule Transmuter.ContinuousBatchingTest do
     assert Enum.all?(steps, &(&1.capacity == 512))
   end
 
-  # A server with compile_steps runs one step of each shape before it starts. Then a stream
-  # starts in an idle group, where its prompt runs in one part, two requests join it with parts
-  # of at most 64 tokens, and the answers of 300 tokens take the buffers from 256 to 384 rows.
+  # A server with compile_steps runs one step of each shape before it starts. A stream
+  # starts in an idle group. A prompt of 80 tokens joins it in a chunk of 128 tokens.
+  # The answers of 300 tokens take the buffers from 256 to 384 rows.
   # No step of the server compiles.
   test "a server with compile_steps compiles no step for its requests" do
     source = {:hf, "HuggingFaceTB/SmolLM2-135M-Instruct"}
@@ -689,7 +689,8 @@ defmodule Transmuter.ContinuousBatchingTest do
           end)
 
         assert_receive {^id, :chunk}, 60_000
-        others = ContinuousBatching.run(server, ["Once upon a time", "Why is the sky blue?"])
+        prompts = [String.duplicate(" word", 80), "Why is the sky blue?"]
+        others = ContinuousBatching.run(server, prompts)
         {Task.await(streamer, :infinity), others}
       end)
 

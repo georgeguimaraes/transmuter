@@ -1133,33 +1133,38 @@ defmodule Transmuter.GenerationTest do
     end
   end
 
-  # In a ragged step, the token of the chunk row goes after its chunk (see step/5), so the
-  # chunk needs one more row than its width. A prompt of 256 tokens joins a row that runs in
-  # buffers of 256 rows: its chunk ends at row 255, the last row of the buffers, and its token
-  # at row 256, so the buffers grow to 320 rows before the step. Each row gives the tokens that
-  # it gives alone.
+  # The token of the chunk row follows its padded prompt. Up to 128 tokens fit in the
+  # initial buffers. The next width needs 257 rows, so the buffers grow to 320 rows.
   @tag ci_partition: 10
-  test "a chunk that ends at the last row of the buffers grows them for the token of its row" do
+  test "a joining prompt grows the buffers only when its padded chunk and token need it" do
     opts = [outputs: &Generation.outputs/1, variant: :fp32] ++ @opts
     source = {:hf, "HuggingFaceTB/SmolLM2-135M-Instruct"}
     {repo, model, _tokenizer} = Transmuter.Serving.load!(source, opts, :fp32)
     repo = %{repo | generation_config: %{"eos_token_id" => -1}}
     ctx = Generation.context(repo, model, max_new_tokens: 6)
     prompt = fn n, k -> for i <- 1..n, do: rem(i * k, 49_000) + 100 end
-    [short, long] = [prompt.(10, 37), prompt.(256, 53)]
+    short = prompt.(10, 37)
     single = Generation.compile(ctx, 1, @opts[:defn_options])
     alone = &(single |> Generation.generate([&1], [0]) |> hd() |> Enum.map(fn [id] -> id end))
     ctx = Generation.compile(ctx, 2, @opts[:defn_options])
     request = &%{row: &1, prompt: &2, seed: 0, budget: 6}
 
-    group = Generation.admit(ctx, Generation.open(ctx, 2), [request.(0, short)])
-    group = Generation.next(ctx, group)
-    assert group.state.capacity == 256
-    group = Generation.next(ctx, Generation.admit(ctx, group, [request.(1, long)]))
-    assert {group.state.capacity, length(Enum.at(group.ids, 1))} == {320, 1}
-    group = run_until(ctx, group, &Enum.all?(&1.done))
-    assert row_tokens(group, 0) == alone.(short)
-    assert row_tokens(group, 1) == alone.(long)
+    cases = [{65, 129, 256}, {128, 133, 256}, {129, 257, 320}, {256, 261, 320}]
+
+    for {tokens, needed, capacity} <- cases do
+      long = prompt.(tokens, 53)
+      joining = request.(1, long)
+      group = Generation.admit(ctx, Generation.open(ctx, 2), [request.(0, short)])
+      group = Generation.next(ctx, group)
+      assert group.state.capacity == 256
+      assert Generation.rows_needed(ctx, group, [joining]) == needed
+      group = Generation.next(ctx, Generation.admit(ctx, group, [joining]))
+      assert {group.state.capacity, length(Enum.at(group.ids, 1))} == {capacity, 1}
+      group = run_until(ctx, group, &Enum.all?(&1.done))
+      assert row_tokens(group, 0) == alone.(short)
+      assert row_tokens(group, 1) == alone.(long)
+      Generation.finish(group)
+    end
   end
 
   # In :in_place, each row writes from the first row of the buffers, so its valid rows start
@@ -1232,7 +1237,7 @@ defmodule Transmuter.GenerationTest do
 
   # A chunk takes only the widths whose padded rows fit the largest capacity after its row
   # (see plan/4). With 1024 rows, a prompt of 1000 tokens joins a row that runs in chunks of
-  # 256, 256 and 256, then of 64 up to row 960, then of 16, and its last chunk writes up to row
+  # 256, 256, 256, 128 and 64 up to row 960, then of 16, and its last chunk writes up to row
   # 1009. With chunks of 256 only, its last chunk would need 1025 rows, and the request would
   # wait for the group to end. It gives the tokens that it gives alone.
   @tag ci_partition: 10
@@ -1246,7 +1251,7 @@ defmodule Transmuter.GenerationTest do
     assert Generation.rows_needed(ctx, group, [request.(1, long, 4)]) == 1009
     group = Generation.admit(ctx, group, [request.(1, long, 4)])
     group = run_until(ctx, group, &(Enum.at(&1.ids, 1) != []))
-    assert length(Enum.at(group.ids, 0)) > 2
+    assert length(Enum.at(group.ids, 0)) == 9
     group = run_until(ctx, group, &Enum.at(&1.done, 1))
     alone = single |> Generation.generate([long], [0]) |> hd() |> Enum.map(&hd/1)
     assert row_tokens(group, 1) == Enum.take(alone, 4)
