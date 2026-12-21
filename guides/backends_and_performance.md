@@ -265,6 +265,37 @@ Use `:cache_size` to balance memory and recompilation cost:
 run = Transmuter.compile(model, inputs, compiler: EMLX, cache_size: 32)
 ```
 
+## Choosing a serving batch size
+
+Set `compile: [batch_size: n]` to set the number of rows in a model batch. Count the rows that concurrent callers can supply. A classification request with one input uses one row. A [cross-encoder ranking request](pipelines.md#reranking) uses one row per document.
+
+With eight callers and five documents per request, up to 40 rows can arrive together. Try 20 rows if memory is limited. Try 40 rows if all eight callers stay active. At lower traffic, measure how long callers wait for a batch.
+
+These results use `Xenova/ms-marco-MiniLM-L-6-v2` on an Apple M2 Pro GPU with EMLX. The serving used 32 tokens per row and a 2 ms batch timeout.
+
+| Task | Rows | Requests/s | 95th percentile latency (ms) | Peak memory (MiB) | Full batches |
+|---|---:|---:|---:|---:|---:|
+| Reranking | 4 | 308 | 28.79 | 111.6 | 2,560 of 2,560 |
+| Reranking | 8 | 362 | 22.20 | 134.9 | 1,280 of 1,280 |
+| Reranking | 16 | 548 | 17.78 | 174.2 | 623 of 655 |
+| Reranking | 20 | 584 | 14.56 | 196.0 | 512 of 512 |
+| Reranking | 32 | 402 | 20.94 | 261.5 | 8 of 512 |
+| Reranking | 40 | 652 | 13.10 | 305.3 | 256 of 256 |
+| Classification | 4 | 1,472 | 5.75 | 110.8 | 512 of 512 |
+| Classification | 8 | 1,954 | 4.69 | 134.9 | 256 of 256 |
+
+At 32 rows, only eight batches filled before the timeout. At 20 rows, all batches filled and the serving used less memory. The document order and classification label stayed the same across sizes. Score differences were below 0.000004.
+
+Run the benchmark from the project root. Change `BATCH_SIZE` for each run. Use `BENCH_TASK=text_classification` for classification.
+
+```sh
+MIX_ENV=test DEVICE=metal BENCH_MODEL=Xenova/ms-marco-MiniLM-L-6-v2 \
+  BENCH_TASK=text_ranking BATCH_SIZE=20 CALLERS=8 LENGTHS=32 \
+  WINDOWS=4 ITERATIONS=32 mix run bench/serving_batches.exs
+```
+
+Run the sizes in ascending order and then in descending order. Exclude window zero. Each timed window contains 256 requests. Divide the total request count by the total elapsed time in seconds. The `LOAD` lines report times in microseconds. The table gives the median of the eight window latency percentiles and the highest `PEAK` reading in MiB.
+
 ## Benchmarks
 
 These results are from an Apple silicon GPU:

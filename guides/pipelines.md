@@ -87,6 +87,26 @@ Nx.Serving.run(serving, %{
 
 The scores are those of `CrossEncoder.rank` of sentence-transformers. The serving reads the sentence-transformers files of the model, or of the `base_model` in the model card, as for embeddings. A causal language model with a `LogitScore` module, such as `onnx-community/Qwen3-Reranker-0.6B-ONNX`, scores the text of its chat template with the logits of "yes" and "no". When the final projection has an unshared weight and no bias, the serving can compute only the scores for the requested tokens.
 
+For a cross-encoder, each query and document pair takes one batch row. With five documents per query, a batch of 20 rows can hold four complete requests. Start a serving to combine requests from concurrent callers.
+
+```elixir
+serving =
+  Transmuter.Text.text_ranking({:hf, "Xenova/ms-marco-MiniLM-L-6-v2"},
+    compile: [batch_size: 20, sequence_length: 32],
+    backend: {EMLX.Backend, device: :gpu},
+    defn_options: [compiler: EMLX, device: :gpu]
+  )
+
+{:ok, _pid} = Nx.Serving.start_link(name: Ranker, serving: serving, batch_timeout: 2)
+
+Nx.Serving.batched_run(Ranker, %{
+  query: "Where is Berlin?",
+  documents: ["Berlin is in Germany.", "Paris is in France."]
+})
+```
+
+The timeout is in milliseconds. Choose a sequence length that fits the query and document together. The [batch size measurements](backends_and_performance.md#choosing-a-serving-batch-size) use short text.
+
 ### Zero-shot classification
 
 ```elixir

@@ -130,6 +130,8 @@ Transmuter runs the graph that is in the file, and nothing more. The graph of al
 
 Half-precision exports run in native f16 or bf16 by default. `compute_type: :f32` runs them in f32, as ONNX Runtime on the CPU does. The [Backends and performance](guides/backends_and_performance.md) guide gives the options, the memory and the benchmarks of each backend. [Benchmarks against other engines](guides/benchmarks.md) compares Transmuter with vLLM, mistral.rs, candle and Bumblebee.
 
+For concurrent requests, [choose a serving batch size](guides/backends_and_performance.md#choosing-a-serving-batch-size) that fits the workload. With eight callers on an M2 Pro, MiniLM reranked 584 requests per second with 20 rows and 308 with four. Each request scored five documents.
+
 ## Guides
 
 - [Getting started](guides/getting_started.md): load a model, and run it with tensors, eagerly or compiled.
