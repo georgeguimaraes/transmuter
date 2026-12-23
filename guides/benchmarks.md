@@ -10,7 +10,7 @@ All engines ran Qwen3-0.6B. The scripts, the settings and the raw results are in
 
 ## Summary
 
-- **Serving on CUDA:** vLLM is the fastest engine at each load. At saturation, Transmuter gives 76% of the throughput of vLLM with the contiguous KV cache of the current release, and 73% with the paged KV cache of PR #13.
+- **Serving on CUDA.** In this run, Transmuter reached 76% of vLLM throughput at saturation with the contiguous cache. The [performance guide](performance.md) compares response times at each load.
 - **One stream on a Mac:** with 4-bit weights, Transmuter decodes at 125.3 tokens/s, candle at 117.6 and mistral.rs at 121.1. With fp16 weights and `decode_steps: 8`, Transmuter is 12% slower than candle and 19% slower than mistral.rs. With the same weights, the time to the first token of Transmuter is 1 to 16 ms longer than in the other engines.
 - **Breadth:** Transmuter runs 97 tested architecture families. Of these 97 families, candle has code for 37, Bumblebee for 25 and mistral.rs for 19.
 
